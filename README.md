@@ -68,6 +68,8 @@ source .venv/bin/activate
 
 The installer clones `rewrite` if the checkout is missing. Existing checkouts stay at their current commit. It installs the Python dependencies and Claude Code 2.1.143 inside `.venv`. For subsequent shells just activate the environment. Installing requires network access. Start Docker workers separately with `bash /mnt/data/AgentMemoryBench/start.sh`.
 
+If GitHub is unreachable from DSW, create a full bundle in a development checkout with `git bundle create AgentMemoryBench-rewrite.bundle refs/heads/rewrite`. Save it alongside the installer on persistent storage. The installer uses that snapshot for new checkouts and keeps GitHub as `origin` for future updates. For an existing checkout on `rewrite`, run `git pull --ff-only /mnt/data/AgentMemoryBench/AgentMemoryBench-rewrite.bundle rewrite`. The bundle covers Git history only. Python and npm packages still need a package registry or cache.
+
 ## Run DBBench through Claude Code
 
 The DB runner starts one `claude -p` process per sample. A temporary loopback MCP server exposes the tools and input schemas returned by that sample's worker. Claude receives the worker's instructions and question, queries the database and submits its answer. The worker assigns the reward. A text reply without submission fails the run.

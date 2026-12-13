@@ -4,7 +4,14 @@ set -euo pipefail
 
 repo="${AMB_REPO_DIR:-/mnt/workspace/AgentMemoryBench}"
 if [[ ! -d "$repo/.git" ]]; then
-    git clone --depth 1 --branch rewrite https://github.com/solomoon313/AgentMemoryBench.git "$repo"
+    origin=https://github.com/solomoon313/AgentMemoryBench.git
+    bundle="$(dirname "$0")/AgentMemoryBench-rewrite.bundle"
+    if [[ -f "$bundle" ]]; then
+        git clone --branch rewrite "$bundle" "$repo"
+        git -C "$repo" remote set-url origin "$origin"
+    else
+        git clone --depth 1 --branch rewrite "$origin" "$repo"
+    fi
 fi
 cd "$repo"
 git log -1 --oneline

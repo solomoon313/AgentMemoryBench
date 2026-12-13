@@ -25,3 +25,4 @@ configs/local*.yaml
 *.tar.gz
 *.zip
 *.db
+*.bundle
