@@ -53,7 +53,9 @@ def exercise(session: Session) -> Step | None:
         return session.step({"role": "assistant", "content": "Final Answer: #3"})
 
     if session.task == "os-std":
-        output = observe("bash_action", script="printf 'amb-ok'")
+        # AgentRL drops the first TTY chunk as command echo. Separate the
+        # output from that echo and keep the literal marker out of the command.
+        output = observe("bash_action", script=r"sleep 0.2 && printf 'amb-%s\n' ok")
         if "amb-ok" not in output:
             raise RuntimeError(output)
         # Exercise native submission. The marker is not a solution to the OS task.

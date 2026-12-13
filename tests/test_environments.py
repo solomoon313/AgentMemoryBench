@@ -193,18 +193,21 @@ def test_probes_wait_for_cancel_notice(api, task, tool, prompt, output, tmp_path
 
 
 def test_os_checks_submission_not_correctness(api, tmp_path):
-    controller, _, replies = api
+    controller, requests, replies = api
     replies.extend(
         [
             (200, {"os-std": {}}, None),
             (200, [0], None),
             initial("bash_action", "answer_action"),
-            observed("The output of the OS: amb-ok"),
+            observed("The output of the OS:\n\namb-ok\r\n"),
             completed(0),
             (200, {}, None),
         ]
     )
     run(controller, "os-std", tmp_path)
+    call = requests[3][-1]["messages"][0]["tool_calls"][0]
+    script = json.loads(call["function"]["arguments"])["script"]
+    assert script.startswith("sleep ") and "amb-ok" not in script
 
 
 def test_kg_calls_and_final_answer(api, tmp_path):
