@@ -9,6 +9,8 @@ from pathlib import Path
 from .controller import DEFAULT_URL, Controller
 from .session import Session, Step
 
+DB_QUERY = "SELECT `Notes` FROM `Jiu-Jitsu Championships Results` WHERE `Method` = 'Decision'"
+
 TASKS = {
     "db": "dbbench-std",
     "os": "os-std",
@@ -33,8 +35,7 @@ def exercise(session: Session) -> Step | None:
 
     if session.task == "dbbench-std":
         # Read the answer from the query result, never from the dataset label.
-        sql = "SELECT `Notes` FROM `Jiu-Jitsu Championships Results` WHERE `Method` = 'Decision'"
-        rows = ast.literal_eval(observe("execute_sql", query=sql))
+        rows = ast.literal_eval(observe("execute_sql", query=DB_QUERY))
         return session.call_tool("commit_final_answer", answers=[str(row[0]) for row in rows])
 
     if session.task == "kg-std":

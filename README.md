@@ -50,6 +50,42 @@ python3 -m agentmemorybench.environments.smoke db --output /mnt/data/AgentMemory
 
 The launcher skips KG when the Freebase archive is unavailable. Workers may take time to register after the containers start. Check `bash /mnt/data/AgentMemoryBench/status.sh` for the controller's worker list.
 
+## Run DBBench through Claude Code
+
+The DB runner starts one `claude -p` process per sample. A temporary loopback MCP server exposes the tools and input schemas returned by that sample's worker. Claude receives the worker's instructions and question, queries the database and submits its answer. The worker assigns the reward. A text reply without submission fails the run.
+
+From the repository root, install the optional dependencies in a fresh environment. The integration check was tested with Claude Code 2.1.143. If needed, install the CLI locally with `npm install --prefix .venv @anthropic-ai/claude-code@2.1.143` and pass `--claude "$PWD/.venv/node_modules/.bin/claude"` to either command below.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[claude]"
+claude --version
+```
+
+### Check the CLI and MCP without a model
+
+Start the DB worker first. The following check runs the real CLI against a scripted local Messages API. It requires no model credentials. It verifies the tool inventory, reads the query result, submits the observed value, checks for reward 1 and checks session release.
+
+```bash
+python -m scripts.check_claude --output /mnt/data/AgentMemoryBench/outputs/check-claude
+```
+
+The check uses a fixed query for sample 0 and synthetic usage counts. Exclude its traces from benchmark scores, token statistics and memory.
+
+### Run a model
+
+Configure `ANTHROPIC_BASE_URL` with the gateway root and `ANTHROPIC_API_KEY` with the gateway credential in the shell. The gateway must serve streaming [Anthropic Messages](https://code.claude.com/docs/en/llm-gateway) with tool use. Set `MODEL_ID` to the exact served model name. An endpoint that only accepts OpenAI Chat Completions requires an adapter.
+
+```bash
+python -m agentmemorybench.agents.claude_code --model "$MODEL_ID" --index 0 \
+    --output /mnt/data/AgentMemoryBench/outputs/claude
+```
+
+Each run uses a fresh workspace and CLI config directory. The [CLI options](https://code.claude.com/docs/en/cli-reference) disable built-in tools, auto memory, skills and session persistence, and restrict MCP to the episode server. This isolates benchmark context at the application level. The worker containers provide the task environments.
+
+The default CLI budget is 16 turns and 600 seconds (`--timeout`). The DB worker has its own 15-round limit. The JSON trace includes the initial task, actions, worker responses, native score, elapsed time, CLI version, reported model, tools and usage when available. Terminal grading data stays on the evaluator side. Keep raw traces out of agent memory. A completed submission can legitimately earn 0.
+
 ## Use the client
 
 ```python
