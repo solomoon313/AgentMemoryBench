@@ -1,57 +1,27 @@
-# Python caches
 __pycache__/
 *.py[cod]
-*$py.class
-
-# Virtual environments
-.env
-.env.*
+*.egg-info/
 .venv/
-venv/
-env/
-ENV/
-
-# Test / type / lint caches
 .pytest_cache/
-.mypy_cache/
 .ruff_cache/
-.pyre/
-.hypothesis/
-.coverage
-.coverage.*
-htmlcov/
-
-# Build artifacts
 build/
 dist/
-*.egg-info/
-.eggs/
 
-# Notebook / local tooling
-.ipynb_checkpoints/
+.env
+.env.*
+!.env.example
+configs/local*.yaml
+.claude/
 .idea/
 .vscode/
 
-# Logs
-*.log
-
-# Project-local generated data
-outputs/
-
-# Local agent metadata
-.claude/
-AGENTS.md
-TASK_FAILURE_TYPES.md
-plan.md
-
-# other projects as references
-ref-project/
-paper/
-
-locomo_online_2x2.png
-locomo_os_cumulative.png
-
-plot_locomo_online_2x2.py
-plot_locomo_os.py
-
-1.py
+# Machine-local datasets, model caches and run artifacts
+/data/
+/assets/
+/images/
+/outputs/
+/workspaces/
+*.tar
+*.tar.gz
+*.zip
+*.db
