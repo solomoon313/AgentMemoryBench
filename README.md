@@ -11,6 +11,46 @@ This branch starts a new implementation. It reuses the Docker environments from 
 
 The planned evaluation modes are Offline and Online, with Replay, Transfer and Repair as variants of Online.
 
+## Check the Docker environments
+
+Use Python 3.10 or newer in the repository root. The environment client runs with the standard library. Start the Docker services separately and check that the AgentRL controller is reachable at `http://127.0.0.1:5038/api`, or pass `--url` to the command below.
+
+```bash
+python -m agentmemorybench.environments.smoke db
+```
+
+The command uses fixed actions without an LLM. Each probe runs sample 0 from the [original worker release](https://github.com/solomoon313/AgentMemoryBench/tree/9dfda8dede15bf16518524e4614ed89344795413). It checks that the session disappears from the controller and writes a JSON trace to `outputs/smoke/`. Use `--output DIR` for persistent storage. Keep these reference actions and traces separate from benchmark memory.
+
+| Argument | What a passing check verifies |
+| --- | --- |
+| `db` | The SQL result supplies the submitted answer and the worker awards 1. |
+| `os` | A shell command returns a marker and the worker grades a submission. A reward of 0 is expected for a placeholder. |
+| `alfworld` | The first available action produces another observation, then the client cancels. |
+| `webshop` | A search produces an observation with available actions, then the client cancels. |
+| `kg` | A reference query path and a text answer earn 1. Requires a loaded Freebase database. |
+| `all` | All five checks run sequentially and stop at the first failure. |
+
+## Use the client
+
+```python
+from agentmemorybench.environments import Controller
+
+controller = Controller()
+with controller.start_sample("dbbench-std", 0) as session:
+    print(session.messages, session.tools)
+    step = session.call_tool("execute_sql", query="SHOW TABLES")
+    print(step.messages, step.finish, step.status, step.reward)
+```
+
+Each step sends one new assistant message. Use `session.step(message)` for plain-text answers. The context manager cancels unfinished samples on exit. A completed session is released by the controller.
+
+To run the HTTP protocol tests locally, install the test extra and run pytest.
+
+```bash
+python -m pip install -e ".[test]"
+python -m pytest -q
+```
+
 ## Earlier work
 
 [Benchmarking Continual Agent Memory for Online Learning, Transfer, and Forgetting](https://openreview.net/forum?id=MSXbrNExax) appeared at the Lifelong Agents Workshop at ICLR 2026.
