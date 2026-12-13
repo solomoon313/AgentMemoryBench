@@ -30,6 +30,26 @@ The command uses fixed actions without an LLM. Each probe runs sample 0 from the
 | `kg` | A reference query path and a text answer earn 1. Requires a loaded Freebase database. |
 | `all` | All five checks run sequentially and stop at the first failure. |
 
+### Running on DSW
+
+Keep the Git checkout in `/mnt/workspace/AgentMemoryBench` and mount persistent storage at `/mnt/data`. This setup assumes Docker is enabled and the environment archives have already been prepared.
+
+| Directory | Contents |
+| --- | --- |
+| `/mnt/workspace/AgentMemoryBench/` | Disposable checkout of the `rewrite` branch. Commit code changes on the development machine before deploying. |
+| `/mnt/data/AgentMemoryBench/` | Deployed Compose file and scripts, image archives in `images/`, datasets in `data/`, Freebase in `assets/freebase/` and run traces in `outputs/`. |
+
+If the workspace was cleared, restore the checkout with `git clone --branch rewrite --depth 1 https://github.com/solomoon313/AgentMemoryBench.git /mnt/workspace/AgentMemoryBench`. For an existing checkout, update it and run a probe with persistent output.
+
+```bash
+cd /mnt/workspace/AgentMemoryBench
+git pull --ff-only
+bash /mnt/data/AgentMemoryBench/start.sh
+python3 -m agentmemorybench.environments.smoke db --output /mnt/data/AgentMemoryBench/outputs/smoke
+```
+
+The launcher skips KG when the Freebase archive is unavailable. Workers may take time to register after the containers start. Check `bash /mnt/data/AgentMemoryBench/status.sh` for the controller's worker list.
+
 ## Use the client
 
 ```python
