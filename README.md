@@ -98,9 +98,11 @@ The check uses a fixed query for sample 0 and synthetic usage counts. Exclude it
 Configure `ANTHROPIC_BASE_URL` with the gateway root and `ANTHROPIC_API_KEY` with the gateway credential in the shell. The gateway must serve streaming [Anthropic Messages](https://code.claude.com/docs/en/llm-gateway) with tool use. Set `MODEL_ID` to the exact served model name. An endpoint that only accepts OpenAI Chat Completions requires an adapter.
 
 ```bash
-python -m agentmemorybench.agents.claude_code --model "$MODEL_ID" --index 0 \
+python -m agentmemorybench.agents.claude_code --model "$MODEL_ID" --index 0 --effort medium \
     --output /mnt/data/AgentMemoryBench/outputs/claude
 ```
+
+The runner explicitly sets Claude Code's reasoning effort to `medium` by default and records the requested value in the trace. The Qwen3.8-27B template tested on DSW accepts `low`, `medium` and `xhigh`. It rejects the CLI's implicit `high` with HTTP 400. Keep effort fixed across comparison runs.
 
 Each run uses a fresh workspace and CLI config directory. The [CLI options](https://code.claude.com/docs/en/cli-reference) disable built-in tools, auto memory, skills and session persistence, and restrict MCP to the episode server. This isolates benchmark context at the application level. The worker containers provide the task environments.
 

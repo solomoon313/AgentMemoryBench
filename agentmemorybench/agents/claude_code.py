@@ -13,7 +13,9 @@ from ..environments.controller import DEFAULT_URL
 from .mcp_server import serve_tools
 
 
-def run_claude(session: Session, *, model: str, executable: str, timeout: float) -> dict:
+def run_claude(
+    session: Session, *, model: str, effort: str, executable: str, timeout: float
+) -> dict:
     system, question = session.messages
     if (system["role"], question["role"]) != ("system", "user"):
         raise ValueError("Expected the DB worker's system instructions and user question")
@@ -44,6 +46,8 @@ def run_claude(session: Session, *, model: str, executable: str, timeout: float)
                 "--bare",
                 "--model",
                 model,
+                "--effort",
+                effort,
                 "--tools",
                 "",
                 "--allowedTools",
@@ -92,10 +96,9 @@ def run_claude(session: Session, *, model: str, executable: str, timeout: float)
             raise RuntimeError(
                 f"Claude Code exited {result.returncode} without a result: {detail[-500:]}"
             )
-        if summary["is_error"]:
-            summary["result"] = (summary["result"] or "").replace(
-                env["ANTHROPIC_API_KEY"], "[redacted]"
-            )
+        if summary["is_error"] or result.returncode:
+            detail = summary["result"] or result.stderr or "No error details returned"
+            summary["result"] = detail.replace(env["ANTHROPIC_API_KEY"], "[redacted]")
         return summary
 
 
@@ -105,6 +108,7 @@ def run_db(
     directory: Path,
     *,
     model: str,
+    effort: str = "medium",
     executable: str = "claude",
     timeout: float = 600,
 ) -> Path:
@@ -116,17 +120,22 @@ def run_db(
 
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{task}-{index}-{time.time_ns()}.json"
-    trace = {"task": task, "index": index, "model": model, "timeout_s": timeout}
+    trace = {"task": task, "index": index, "model": model, "effort": effort, "timeout_s": timeout}
     started = time.monotonic()
     try:
         with controller.start_sample(task, index) as session:
             trace.update(
                 session_id=session.session_id, initial=session.initial, turns=session.turns
             )
-            result = run_claude(session, model=model, executable=executable, timeout=timeout)
+            result = run_claude(
+                session, model=model, effort=effort, executable=executable, timeout=timeout
+            )
             trace["cli"] = result
             if result["is_error"] or result["exit_code"]:
-                raise RuntimeError(f"Claude Code error: {result['subtype']}")
+                raise RuntimeError(
+                    f"Claude Code failed (exit={result['exit_code']}, "
+                    f"is_error={result['is_error']}): {result['result'][:1000]}"
+                )
             if not session.closed:
                 raise RuntimeError("Claude Code exited before the worker finished")
             final = session.turns[-1]["response"]
@@ -148,6 +157,11 @@ def run_db(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, help="Model ID served by the gateway")
+    parser.add_argument(
+        "--effort",
+        default="medium",
+        help="Claude Code reasoning effort (default: medium). Qwen3.8 accepts low, medium, xhigh.",
+    )
     parser.add_argument("--index", type=int, default=0)
     parser.add_argument("--url", default=DEFAULT_URL, help="AgentRL controller URL")
     parser.add_argument("--output", type=Path, default=Path("outputs/claude"))
@@ -159,6 +173,7 @@ def main() -> None:
         args.index,
         args.output,
         model=args.model,
+        effort=args.effort,
         executable=args.claude,
         timeout=args.timeout,
     )

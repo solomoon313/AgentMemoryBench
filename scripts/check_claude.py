@@ -28,6 +28,7 @@ class Gateway(BaseHTTPRequestHandler):
             return
         tools = {tool["name"] for tool in body["tools"]}
         assert tools == {"mcp__amb__execute_sql", "mcp__amb__commit_final_answer"}, tools
+        assert body["output_config"]["effort"] == "medium", body["output_config"]
         turn = len(body["messages"]) // 2
         usage = {"input_tokens": 100, "output_tokens": 10}
         message = dict(

@@ -83,6 +83,7 @@ def test_one_cli_multiple_mcp_calls(db, monkeypatch, tmp_path):
         calls.append(cwd)
         assert command[1] == "-p" and "--no-session-persistence" in command
         assert command[command.index("--tools") + 1] == ""
+        assert command[command.index("--effort") + 1] == "xhigh"
         assert input == "Question" and not list(cwd.iterdir())
         assert "ANTHROPIC_AUTH_TOKEN" not in env
         config = Path(command[command.index("--mcp-config") + 1])
@@ -92,15 +93,39 @@ def test_one_cli_multiple_mcp_calls(db, monkeypatch, tmp_path):
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(event))
 
     monkeypatch.setattr(subprocess, "run", cli)
-    path = run_db(controller, 0, tmp_path, model="local-model")
+    path = run_db(controller, 0, tmp_path, model="local-model", effort="xhigh")
     text = path.read_text(encoding="utf-8")
     assert "test-secret" not in text
     trace = json.loads(text)
+    assert trace["effort"] == "xhigh"
     assert trace["reward"] == 0 and trace["status"] == "completed"
     assert len(calls) == 1 and not calls[0].exists()
     assert [r[1] for r in requests[3:]] == ["/api/interact", "/api/interact"]
     arguments = trace["turns"][1]["action"]["tool_calls"][0]["function"]["arguments"]
     assert json.loads(arguments) == {"answers": ["value-42"]}
+
+
+def test_api_error_with_success_subtype(db, monkeypatch, tmp_path):
+    controller, requests, replies = db
+    replies.append((200, None, None))
+
+    def cli(command, **kwargs):
+        assert command[command.index("--effort") + 1] == "medium"
+        result = {
+            "type": "result",
+            "subtype": "success",
+            "is_error": True,
+            "result": "API Error: 400 Unexpected reasoning effort high. test-secret",
+        }
+        return subprocess.CompletedProcess(command, 1, stdout=json.dumps(result))
+
+    monkeypatch.setattr(subprocess, "run", cli)
+    with pytest.raises(RuntimeError, match="400 Unexpected reasoning effort high") as exc:
+        run_db(controller, 0, tmp_path, model="Qwen/Qwen3.8-27B")
+    text = next(tmp_path.glob("*.json")).read_text(encoding="utf-8")
+    assert "test-secret" not in text and "test-secret" not in str(exc.value)
+    assert json.loads(text)["effort"] == "medium"
+    assert requests[-1][1:3] == ("/api/cancel", "37")
 
 
 @pytest.mark.parametrize("failure", ["timeout", "no_submission", "cli_error"])
