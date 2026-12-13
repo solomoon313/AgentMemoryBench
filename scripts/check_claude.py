@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
 
-from agentmemorybench.agents.claude_code import run_db
+from agentmemorybench.agents.claude_code import run_episode
 from agentmemorybench.environments import Controller
 from agentmemorybench.environments.controller import DEFAULT_URL
 from agentmemorybench.environments.smoke import DB_QUERY
@@ -89,7 +89,7 @@ def main():
         os.environ["ANTHROPIC_API_KEY"] = "local-test-only"
         Thread(target=http.serve_forever, daemon=True).start()
         try:
-            path = run_db(
+            path = run_episode(
                 controller,
                 0,
                 args.output,

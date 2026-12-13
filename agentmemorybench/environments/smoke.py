@@ -6,18 +6,11 @@ import json
 import time
 from pathlib import Path
 
+from . import TASKS
 from .controller import DEFAULT_URL, Controller
 from .session import Session, Step
 
 DB_QUERY = "SELECT `Notes` FROM `Jiu-Jitsu Championships Results` WHERE `Method` = 'Decision'"
-
-TASKS = {
-    "db": "dbbench-std",
-    "os": "os-std",
-    "alfworld": "alfworld-std",
-    "webshop": "webshop-std",
-    "kg": "kg-std",
-}
 
 
 def exercise(session: Session) -> Step | None:

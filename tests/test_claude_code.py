@@ -9,7 +9,7 @@ import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-from agentmemorybench.agents.claude_code import run_db
+from agentmemorybench.agents.claude_code import run_episode
 
 
 @pytest.fixture
@@ -93,7 +93,7 @@ def test_one_cli_multiple_mcp_calls(db, monkeypatch, tmp_path):
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(event))
 
     monkeypatch.setattr(subprocess, "run", cli)
-    path = run_db(controller, 0, tmp_path, model="local-model", effort="xhigh")
+    path = run_episode(controller, 0, tmp_path, model="local-model", effort="xhigh")
     text = path.read_text(encoding="utf-8")
     assert "test-secret" not in text
     trace = json.loads(text)
@@ -103,6 +103,81 @@ def test_one_cli_multiple_mcp_calls(db, monkeypatch, tmp_path):
     assert [r[1] for r in requests[3:]] == ["/api/interact", "/api/interact"]
     arguments = trace["turns"][1]["action"]["tool_calls"][0]["function"]["arguments"]
     assert json.loads(arguments) == {"answers": ["value-42"]}
+
+
+@pytest.mark.parametrize(
+    "task,tool,key,value,status,budget",
+    [
+        ("os-std", "answer_action", "answer", "42", "completed", "16"),
+        ("webshop-std", "click_action", "value", "Buy Now", "completed", "21"),
+        ("alfworld-std", "take_action", "action", "look", "task limit reached", "21"),
+        ("kg-std", "get_relations", "variable", "entity", "completed", "16"),
+    ],
+)
+def test_worker_episode(api, monkeypatch, tmp_path, task, tool, key, value, status, budget):
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8000")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-secret")
+    controller, requests, replies = api
+    messages = [{"role": "system", "content": "Instructions"}]
+    if task == "kg-std":
+        messages.extend(
+            [
+                {"role": "user", "content": "Example question"},
+                {"role": "assistant", "content": "Final Answer: #4"},
+            ]
+        )
+    messages.append({"role": "user", "content": "Live question"})
+    schema = {"type": "object", "properties": {key: {"type": "string"}}, "required": [key]}
+    tools = [{"type": "function", "function": {"name": tool, "parameters": schema}}]
+    replies.extend(
+        [
+            (200, {task: {}}, None),
+            (200, ["0"], None),
+            (200, {"messages": messages, "tools": tools}, "42"),
+        ]
+    )
+    if task == "kg-std":
+        obs = {"role": "tool", "tool_call_id": "call_42_1", "content": "Result #0"}
+        replies.append(
+            (200, {"status": "running", "finish": False, "messages": [obs], "reward": 0}, None)
+        )
+    replies.append((200, {"status": status, "finish": True, "reward": 0}, None))
+
+    async def drive(url):
+        async with streamable_http_client(url) as (read, write, _):
+            async with ClientSession(read, write) as mcp:
+                await mcp.initialize()
+                out = await mcp.call_tool(tool, {key: value})
+                assert not out.isError
+                if task == "kg-std":
+                    assert out.content[0].text == "Result #0"
+
+    def cli(command, *, input, **kwargs):
+        assert command[command.index("--max-turns") + 1] == budget
+        assert command[command.index("--allowedTools") + 1] == f"mcp__amb__{tool}"
+        assert input.endswith("Live question")
+        if task == "kg-std":
+            assert "Example question" in input and "Final Answer: #4" in input
+        config = Path(command[command.index("--mcp-config") + 1])
+        asyncio.run(
+            drive(json.loads(config.read_text(encoding="utf-8"))["mcpServers"]["amb"]["url"])
+        )
+        event = {
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "result": "Final Answer: #0" if task == "kg-std" else "Done",
+        }
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(event))
+
+    monkeypatch.setattr(subprocess, "run", cli)
+    path = run_episode(controller, 0, tmp_path, task=task, model="local-model")
+    trace = json.loads(path.read_text(encoding="utf-8"))
+    assert trace["status"] == status and trace["index"] == "0"
+    assert requests[2][3] == {"name": task, "index": "0"}
+    assert len(trace["turns"]) == (2 if task == "kg-std" else 1)
+    if task == "kg-std":
+        assert requests[-1][3]["messages"] == [{"role": "assistant", "content": "Final Answer: #0"}]
 
 
 def test_api_error_with_success_subtype(db, monkeypatch, tmp_path):
@@ -121,7 +196,7 @@ def test_api_error_with_success_subtype(db, monkeypatch, tmp_path):
 
     monkeypatch.setattr(subprocess, "run", cli)
     with pytest.raises(RuntimeError, match="400 Unexpected reasoning effort high") as exc:
-        run_db(controller, 0, tmp_path, model="Qwen/Qwen3.8-27B")
+        run_episode(controller, 0, tmp_path, model="Qwen/Qwen3.8-27B")
     text = next(tmp_path.glob("*.json")).read_text(encoding="utf-8")
     assert "test-secret" not in text and "test-secret" not in str(exc.value)
     assert json.loads(text)["effort"] == "medium"
@@ -143,7 +218,7 @@ def test_cli_failure_releases_worker(db, monkeypatch, tmp_path, failure):
 
     monkeypatch.setattr(subprocess, "run", cli)
     with pytest.raises(subprocess.TimeoutExpired if failure == "timeout" else RuntimeError):
-        run_db(controller, 0, tmp_path, model="local-model")
+        run_episode(controller, 0, tmp_path, model="local-model")
     assert requests[-1][1:3] == ("/api/cancel", "37")
     text = next(tmp_path.glob("*.json")).read_text(encoding="utf-8")
     assert "test-secret" not in text and "error" in json.loads(text)

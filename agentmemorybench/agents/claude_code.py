@@ -1,4 +1,4 @@
-"""Run one DBBench episode using a single Claude Code process."""
+"""Run one AgentRL episode using a single Claude Code process."""
 
 import argparse
 import json
@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ..environments import Controller, Session
+from ..environments import TASKS, Controller, Session
 from ..environments.controller import DEFAULT_URL
 from .mcp_server import serve_tools
 
@@ -16,9 +16,18 @@ from .mcp_server import serve_tools
 def run_claude(
     session: Session, *, model: str, effort: str, executable: str, timeout: float
 ) -> dict:
-    system, question = session.messages
+    system, *example, question = session.messages
     if (system["role"], question["role"]) != ("system", "user"):
-        raise ValueError("Expected the DB worker's system instructions and user question")
+        raise ValueError("Expected worker instructions followed by a user task")
+    prompt = question["content"]
+    if example:
+        # kg-std includes a worked example. Its tool calls belong to a separate episode.
+        prompt = (
+            "Worker example (reference only):\n"
+            + json.dumps(example, ensure_ascii=False)
+            + "\n\nNew task (fresh environment):\n"
+            + prompt
+        )
 
     with TemporaryDirectory(prefix="amb-") as tmp, serve_tools(session) as url:
         root = Path(tmp)
@@ -65,11 +74,11 @@ def run_claude(
                 "stream-json",
                 "--verbose",
                 "--max-turns",
-                "16",
+                "21" if session.task in {"alfworld-std", "webshop-std"} else "16",
             ],
             cwd=workspace,
             env=env,
-            input=question["content"],
+            input=prompt,
             capture_output=True,
             encoding="utf-8",
             timeout=timeout,
@@ -102,28 +111,31 @@ def run_claude(
         return summary
 
 
-def run_db(
+def run_episode(
     controller: Controller,
     index: int,
     directory: Path,
     *,
     model: str,
+    task: str = "dbbench-std",
     effort: str = "medium",
     executable: str = "claude",
     timeout: float = 600,
 ) -> Path:
     if not os.environ.get("ANTHROPIC_BASE_URL") or not os.environ.get("ANTHROPIC_API_KEY"):
         raise ValueError("Set ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY for the model gateway")
-    task = "dbbench-std"
-    if task not in controller.list_workers() or index not in controller.get_indices(task):
+    if task not in controller.list_workers():
+        raise ValueError(f"{task} is not registered at {controller.base_url}")
+    sample = next((i for i in controller.get_indices(task) if str(i) == str(index)), None)
+    if sample is None:
         raise ValueError(f"{task}[{index}] unavailable at {controller.base_url}")
 
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{task}-{index}-{time.time_ns()}.json"
-    trace = {"task": task, "index": index, "model": model, "effort": effort, "timeout_s": timeout}
+    trace = {"task": task, "index": sample, "model": model, "effort": effort, "timeout_s": timeout}
     started = time.monotonic()
     try:
-        with controller.start_sample(task, index) as session:
+        with controller.start_sample(task, sample) as session:
             trace.update(
                 session_id=session.session_id, initial=session.initial, turns=session.turns
             )
@@ -136,11 +148,19 @@ def run_db(
                     f"Claude Code failed (exit={result['exit_code']}, "
                     f"is_error={result['is_error']}): {result['result'][:1000]}"
                 )
+            if task == "kg-std" and not session.closed:
+                # KG grades the assistant's final text, not a submission tool.
+                session.step({"role": "assistant", "content": result["result"]})
             if not session.closed:
                 raise RuntimeError("Claude Code exited before the worker finished")
             final = session.turns[-1]["response"]
             trace.update(status=final["status"], reward=final["reward"])
-            if final["status"] != "completed":
+            if final["status"] not in {
+                "completed",
+                "task limit reached",
+                "agent invalid action",
+                "agent validation failed",
+            }:
                 raise RuntimeError(f"Worker ended with status {final['status']}")
     except Exception as error:
         trace["error"] = str(error)
@@ -150,12 +170,16 @@ def run_db(
         path.write_text(json.dumps(trace, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"Trace: {path}", flush=True)
 
-    print(f"{task}[{index}] | reward={final['reward']} | actions={len(session.turns)}")
+    print(
+        f"{task}[{index}] | {final['status']} | reward={final['reward']} | "
+        f"actions={len(session.turns)}"
+    )
     return path
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--task", choices=TASKS, default="db")
     parser.add_argument("--model", required=True, help="Model ID served by the gateway")
     parser.add_argument(
         "--effort",
@@ -168,10 +192,11 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=600, help="CLI time limit in seconds")
     parser.add_argument("--claude", default="claude", help="Claude Code executable")
     args = parser.parse_args()
-    run_db(
+    run_episode(
         Controller(args.url),
         args.index,
         args.output,
+        task=TASKS[args.task],
         model=args.model,
         effort=args.effort,
         executable=args.claude,

@@ -3,4 +3,12 @@
 from .controller import Controller
 from .session import Session, Step
 
-__all__ = ["Controller", "Session", "Step"]
+TASKS = {
+    "db": "dbbench-std",
+    "os": "os-std",
+    "alfworld": "alfworld-std",
+    "webshop": "webshop-std",
+    "kg": "kg-std",
+}
+
+__all__ = ["TASKS", "Controller", "Session", "Step"]

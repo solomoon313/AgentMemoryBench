@@ -70,9 +70,17 @@ The installer clones `rewrite` if the checkout is missing. Existing checkouts st
 
 If GitHub is unreachable from DSW, create a full bundle in a development checkout with `git bundle create AgentMemoryBench-rewrite.bundle refs/heads/rewrite`. Save it alongside the installer on persistent storage. The installer uses that snapshot for new checkouts and keeps GitHub as `origin` for future updates. For an existing checkout on `rewrite`, run `git pull --ff-only /mnt/data/AgentMemoryBench/AgentMemoryBench-rewrite.bundle rewrite`. The bundle covers Git history only. Python and npm packages still need a package registry or cache.
 
-## Run DBBench through Claude Code
+## Run one episode through Claude Code
 
-The DB runner starts one `claude -p` process per sample. A temporary loopback MCP server exposes the tools and input schemas returned by that sample's worker. Claude receives the worker's instructions and question, queries the database and submits its answer. The worker assigns the reward. A text reply without submission fails the run.
+The runner starts one `claude -p` process per sample. A temporary loopback MCP server exposes the tools and input schemas returned by that sample's worker. The worker supplies the task, processes actions and assigns the reward.
+
+| `--task` | How an episode ends |
+| --- | --- |
+| `db` (default) | The agent calls `commit_final_answer`. |
+| `os` | The agent calls `answer_action` or `finish_action`. Check the trace for missing output from fast shell commands on the legacy TTY worker. |
+| `alfworld` | The agent chooses actions with `take_action` until the worker terminates. |
+| `webshop` | The agent searches and clicks until the worker terminates. |
+| `kg` | The runner includes the worker's worked example as reference JSON before the question and forwards the CLI's final text (e.g. `Final Answer: #3`) for grading. Requires Freebase. |
 
 From the repository root, install the optional dependencies in a fresh environment. The integration check was tested with Claude Code 2.1.143. If needed, install the CLI locally with `npm install --prefix .venv @anthropic-ai/claude-code@2.1.143` and pass `--claude "$PWD/.venv/node_modules/.bin/claude"` to either command below.
 
@@ -98,7 +106,7 @@ The check uses a fixed query for sample 0 and synthetic usage counts. Exclude it
 Configure `ANTHROPIC_BASE_URL` with the gateway root and `ANTHROPIC_API_KEY` with the gateway credential in the shell. The gateway must serve streaming [Anthropic Messages](https://code.claude.com/docs/en/llm-gateway) with tool use. Set `MODEL_ID` to the exact served model name. An endpoint that only accepts OpenAI Chat Completions requires an adapter.
 
 ```bash
-python -m agentmemorybench.agents.claude_code --model "$MODEL_ID" --index 0 --effort medium \
+python -m agentmemorybench.agents.claude_code --task db --model "$MODEL_ID" --index 0 --effort medium \
     --output /mnt/data/AgentMemoryBench/outputs/claude
 ```
 
@@ -106,7 +114,9 @@ The runner explicitly sets Claude Code's reasoning effort to `medium` by default
 
 Each run uses a fresh workspace and CLI config directory. The [CLI options](https://code.claude.com/docs/en/cli-reference) disable built-in tools, auto memory, skills and session persistence, and restrict MCP to the episode server. This isolates benchmark context at the application level. The worker containers provide the task environments.
 
-The default CLI budget is 16 turns and 600 seconds (`--timeout`). The DB worker has its own 15-round limit. The JSON trace includes the initial task, actions, worker responses, native score, elapsed time, CLI version, reported model, tools and usage when available. Terminal grading data stays on the evaluator side. Keep raw traces out of agent memory. A completed submission can legitimately earn 0.
+The CLI allows 21 turns for ALFWorld and WebShop, 16 for the other tasks, and 600 seconds by default (`--timeout`). The workers enforce their own action limits. The JSON trace includes the initial task, actions, worker responses, native score, elapsed time, CLI version, reported model, tools and usage when available. Terminal grading data stays on the evaluator side. Keep raw traces out of agent memory.
+
+Read both `status` and `reward`. A completed submission can earn 0. A task limit, invalid action or failed agent validation is recorded as a model outcome. Infrastructure errors and a CLI exit with an unfinished episode raise an exception.
 
 ## Use the client
 
