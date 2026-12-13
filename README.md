@@ -50,6 +50,24 @@ python3 -m agentmemorybench.environments.smoke db --output /mnt/data/AgentMemory
 
 The launcher skips KG when the Freebase archive is unavailable. Workers may take time to register after the containers start. Check `bash /mnt/data/AgentMemoryBench/status.sh` for the controller's worker list.
 
+### Restore the DSW client after a restart
+
+Once, from the checkout root, save the installer alongside your deployment scripts on the mounted storage.
+
+```bash
+cp -n scripts/setup_dsw.sh /mnt/data/AgentMemoryBench/setup_dsw.sh
+```
+
+After a restart, use the following commands with Git, Python 3.10+ with venv, Node.js and npm available.
+
+```bash
+bash /mnt/data/AgentMemoryBench/setup_dsw.sh &&
+cd /mnt/workspace/AgentMemoryBench &&
+source .venv/bin/activate
+```
+
+The installer clones `rewrite` if the checkout is missing. Existing checkouts stay at their current commit. It installs the Python dependencies and Claude Code 2.1.143 inside `.venv`. For subsequent shells just activate the environment. Installing requires network access. Start Docker workers separately with `bash /mnt/data/AgentMemoryBench/start.sh`.
+
 ## Run DBBench through Claude Code
 
 The DB runner starts one `claude -p` process per sample. A temporary loopback MCP server exposes the tools and input schemas returned by that sample's worker. Claude receives the worker's instructions and question, queries the database and submits its answer. The worker assigns the reward. A text reply without submission fails the run.
