@@ -176,7 +176,63 @@ At batch end, `summary.csv` lists one row per stream. Only streams with
 Resumed totals cover completed events and any reused answer, excluding
 downtime and discarded attempts. For one standalone B0 stream, pass
 `--resume-dir PATH` to `agentmemorybench.runner` to enable the same checkpoints.
-Stateful memory methods will need their own memory snapshots before resuming.
+
+### Compare StreamICL and Chunk-level RAG
+
+On an existing DSW checkout with Claude Code and the judge installed, activate
+the virtual environment and add the retrieval dependencies. Fresh installs
+through `scripts/setup_dsw.sh` include them.
+
+```bash
+source .venv/bin/activate
+python -m pip install -e '.[retrieval]' -i https://mirrors.aliyun.com/pypi/simple/
+bash scripts/run_retrieval.sh smoke --jobs 2
+```
+
+The launcher uses the same `SILICONFLOW_API_KEY` for BAAI/bge-m3 embeddings
+and the Qwen3-14B judge. **The embedding service receives queries and history
+text, including dialogue and, for chunk retrieval, tool inputs and outputs.**
+Use only data approved for that provider. The agent runs on the local gateway.
+Use `--plan-only` for scheduling without embedding, agent or judge requests.
+
+The first launch copies the matching B0 plans from
+`/mnt/data/AgentMemoryBench/outputs/b0-qwen38/<suite>/` when available.
+Otherwise it draws one shared set from the live worker IDs. Both methods use
+the same questions, order and execution IDs, with independent memory per run.
+The smoke suite runs each method on DB and OS, with two QA and two execution
+targets per stream. Use `controlled` or `ms-all` in place of `smoke` for the full suites.
+
+| Method | Embedding key | Retrieved text |
+| --- | --- | --- |
+| B1 `streamicl` | Whole dated session, original question or worker request | Session, QA with prediction or full visible episode |
+| B2 `chunk-rag` | One raw passage | The same passage, split within an event at 512 agent tokens with no overlap |
+
+We adapt [Self-StreamICL](https://arxiv.org/pdf/2406.08747) to the mixed
+stream. The original keeps correct examples only. Both baselines here store
+every session, QA and execution, including unsuccessful attempts. Each item
+has a task and event label and any visible numeric feedback. The labels are
+added after embedding. Neither method summarizes history with an LLM or
+indexes reference answers, private judge output or hidden worker results.
+
+Each query searches **all** earlier domains by cosine similarity. The top
+eight matches are packed in descending order. The final item can be cut to
+keep the joined payload within `--memory-tokens` (default 4096), including
+labels and separators. The cap is shared, but actual input lengths can differ.
+The comparison varies both the key and retrieval unit. It does not isolate
+chunk size alone.
+
+Look in `/mnt/data/AgentMemoryBench/outputs/retrieval-qwen38/<suite>/`.
+`summary.csv` includes injected tokens, embedding tokens and index writes.
+In `runs/<method>/<domain>/seed-N/locomo-N/events.jsonl`, each retrieval
+reports the source positions, similarity, zero-based chunk index (null for
+whole events) and truncation. Multiple chunks can share a source position.
+Each completed event checkpoints its new entries and vectors. Repeating the
+command restores them without re-embedding old events. If an update fails
+after scoring, the saved outcome is reused for that update.
+
+To run a single method, pass `--memory streamicl` or `--memory chunk-rag`
+and a fresh `--output` to the launcher. For the standalone runner, use
+the same method names and supply `--tokenizer /path/to/tokenizer.json`.
 
 ### Freeze a schedule
 

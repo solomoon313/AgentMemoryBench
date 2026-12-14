@@ -19,9 +19,9 @@ git log -1 --oneline
 if [[ ! -x .venv/bin/python ]]; then
     python3 -m venv .venv
 fi
-.venv/bin/python -m pip install -e '.[claude]' --retries 1 \
+.venv/bin/python -m pip install -e '.[claude,retrieval]' --retries 1 \
     -i https://mirrors.aliyun.com/pypi/simple/ ||
-    .venv/bin/python -m pip install -e '.[claude]' -i https://pypi.org/simple
+    .venv/bin/python -m pip install -e '.[claude,retrieval]' -i https://pypi.org/simple
 
 version=2.1.143
 cli=.venv/node_modules/.bin/claude

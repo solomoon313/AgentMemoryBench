@@ -45,6 +45,8 @@ class MemoryItem:
     content: str
     source_positions: tuple[int, ...] = ()
     score: float | None = None
+    chunk: int | None = None
+    truncated: bool = False
 
 
 @dataclass(frozen=True)

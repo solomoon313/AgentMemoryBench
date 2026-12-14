@@ -18,6 +18,10 @@ MODEL = "Qwen/Qwen3-14B"
 def judge_api_key() -> str:
     if not (SRC / "evaluate.py").is_file():
         raise SystemExit("Run bash scripts/setup_judge.sh first.")
+    return siliconflow_api_key()
+
+
+def siliconflow_api_key() -> str:
     key = os.getenv("SILICONFLOW_API_KEY") or getpass("SiliconFlow API key (hidden): ")
     if not key.strip():
         raise SystemExit("SILICONFLOW_API_KEY is required.")

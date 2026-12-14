@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import time
 from contextlib import nullcontext
 from hashlib import sha256
@@ -13,9 +14,16 @@ from .environments.controller import DEFAULT_URL
 from .environments.session import tool_observations
 from .evaluation.efficiency import event_cost, summarize
 from .evaluation.locomo import MODEL as JUDGE_MODEL
-from .evaluation.locomo import online_judge
+from .evaluation.locomo import online_judge, siliconflow_api_key
+from .memories import retrieval
 from .memories.base import Memory, MemoryEvent, MemoryQuery, MemoryUsage
+from .memories.chunk_rag.memory import CHUNK_TOKENS, ChunkRAG
 from .memories.no_memory.memory import NoMemory
+from .memories.streamicl.memory import StreamICL
+
+RETRIEVERS = {"streamicl": StreamICL, "chunk-rag": ChunkRAG}
+MEMORIES = ("none", *RETRIEVERS)
+DEFAULT_BUDGET = 4096
 
 
 def run_stream(
@@ -30,11 +38,13 @@ def run_stream(
     timeout: float = 600,
     judge: bool = False,
     tokenizer: Path | None = None,
+    memory_tokens: int = DEFAULT_BUDGET,
     resume_dir: Path | None = None,
 ) -> Path:
-    if memory != "none":
-        raise ValueError(f"Unknown memory method {memory!r}. Available: none")
-    bank: Memory = NoMemory()
+    if memory not in MEMORIES:
+        raise ValueError(f"Unknown memory method {memory!r}. Available: {MEMORIES}")
+    if memory in RETRIEVERS and (not tokenizer or memory_tokens < 1):
+        raise ValueError("Retrieval requires --tokenizer and positive --memory-tokens")
     encoder = None
     if tokenizer:
         from tokenizers import Tokenizer
@@ -58,6 +68,18 @@ def run_stream(
         judge_model=JUDGE_MODEL if judge else None,
         tokenizer=str(tokenizer) if tokenizer else None,
     )
+    bank: Memory
+    if memory in RETRIEVERS:
+        bank = RETRIEVERS[memory](encoder, memory_tokens)
+        settings["retrieval"] = dict(
+            embedding_model=retrieval.MODEL,
+            top_k=retrieval.TOP_K,
+            memory_tokens=memory_tokens,
+            chunk_tokens=CHUNK_TOKENS if memory == "chunk-rag" else None,
+            tokenizer_sha256=sha256(tokenizer.read_bytes()).hexdigest(),
+        )
+    else:
+        bank = NoMemory()
     questions = manifest.with_name("questions.jsonl")
     saved = run / "manifest.json"
     spec = {**plan, **config, **settings}
@@ -73,11 +95,12 @@ def run_stream(
                 print(f"Already complete: {run}", flush=True)
                 return run
         checkpoints.mkdir(exist_ok=True)
-        # Only B0 is stateless. Restoring later methods also requires their memory state.
         for i, path in enumerate(sorted(checkpoints.glob("*.done.json"))):
             item = json.loads(path.read_text(encoding="utf-8"))
             if item["record"]["position"] != i:
                 raise ValueError(f"Missing checkpoint at position {i} in {run}")
+            if isinstance(bank, retrieval.RetrievalMemory):
+                bank.entries.extend(item.pop("entries"))
             completed.append(item)
     if not saved.exists():
         saved.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -86,6 +109,8 @@ def run_stream(
     rewards = []
     qa_rewards = []
     costs = []
+    if memory in RETRIEVERS and not os.getenv("SILICONFLOW_API_KEY"):
+        os.environ["SILICONFLOW_API_KEY"] = siliconflow_api_key()
     with (
         online_judge(questions) if judge else nullcontext() as grade,
         (run / "scored.jsonl").open("w", encoding="utf-8") if judge else nullcontext() as scored,
@@ -127,6 +152,16 @@ def run_stream(
                 record["search_elapsed_s"] = round(time.monotonic() - before, 6)
                 record["read_positions"] = [p for item in items for p in item.source_positions]
                 record["retrieved_items"] = len(items)
+                if items:
+                    record["retrieval"] = [
+                        dict(
+                            positions=item.source_positions,
+                            score=item.score,
+                            chunk=item.chunk,
+                            truncated=item.truncated,
+                        )
+                        for item in items
+                    ]
                 payload = "\n\n".join(item.content for item in items)
                 if payload:
                     record["injected_tokens"] = (
@@ -136,7 +171,21 @@ def run_stream(
                     )
                 return payload
 
-            if kind == "session":
+            # Embedding an update can fail after a target has already been scored.
+            ready = checkpoints / f"{position:06d}.ready.json"
+            save_update = resume_dir is not None and memory in RETRIEVERS and kind != "session"
+            restored = save_update and ready.exists()
+            if restored:
+                state = json.loads(ready.read_text(encoding="utf-8"))
+                record, cli, messages = state["record"], state["cli"], state["messages"]
+                search = MemoryUsage(**state["search"])
+                row, grading = state["score"], state["grading"]
+                started -= state["elapsed_s"]
+                stream_started -= state["elapsed_s"]
+                if kind == "qa":
+                    prediction = dict(qa_id=event["qa_id"], predicted_answer=cli["result"])
+                    print(json.dumps(prediction, ensure_ascii=False), file=answers, flush=True)
+            elif kind == "session":
                 record["session"] = event["session"]
                 messages = [{"role": "user", "content": event["text"]}]
             elif kind == "qa":
@@ -166,11 +215,6 @@ def run_stream(
                     row = grade(prediction, usage=grading)
                     record["judge_elapsed_s"] = round(time.monotonic() - grading_started, 6)
                     record["reward"] = row["llm_score"]
-                    qa_rewards.append(record["reward"])
-                    print(json.dumps(row, ensure_ascii=False), file=scored, flush=True)
-                    print(f"QA {event['qa_id']} | reward={record['reward']:g}", flush=True)
-                else:
-                    print(f"QA {event['qa_id']} | ungraded", flush=True)
                 messages = [
                     {"role": "user", "content": question},
                     {"role": "assistant", "content": cli["result"]},
@@ -186,7 +230,6 @@ def run_stream(
                 )
                 trace = json.loads(path.read_text(encoding="utf-8"))
                 cli = trace["cli"]
-                rewards.append(trace["reward"])
                 record.update(
                     task=task,
                     index=event["index"],
@@ -200,6 +243,26 @@ def run_stream(
                     messages.extend(tool_observations(turn))
             else:
                 raise ValueError(f"Unknown event kind {kind}")
+            if save_update and not restored:
+                state = dict(
+                    record=record,
+                    cli=cli,
+                    messages=messages,
+                    search=vars(search),
+                    score=row,
+                    grading=grading,
+                    elapsed_s=time.monotonic() - started,
+                )
+                ready.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+            if kind == "qa":
+                if grade:
+                    qa_rewards.append(record["reward"])
+                    print(json.dumps(row, ensure_ascii=False), file=scored, flush=True)
+                    print(f"QA {event['qa_id']} | reward={record['reward']:g}", flush=True)
+                else:
+                    print(f"QA {event['qa_id']} | ungraded", flush=True)
+            elif kind == "execution":
+                rewards.append(record["reward"])
             observation = MemoryEvent(position, task, kind, messages, feedback=record.get("reward"))
             before = time.monotonic()
             bank.update(observation, usage=update)
@@ -211,11 +274,15 @@ def run_stream(
             record["cost"] = event_cost(record, cli, search, update, grading)
             if resume_dir is not None:
                 item = dict(record=record, score=row, wall_s=time.monotonic() - stream_started)
+                if isinstance(bank, retrieval.RetrievalMemory):
+                    item["entries"] = (
+                        bank.entries[-update.actual_writes :] if update.actual_writes else []
+                    )
                 (checkpoints / f"{position:06d}.done.json").write_text(
                     json.dumps(item, ensure_ascii=False), encoding="utf-8"
                 )
                 print(
-                    f"[{plan['task']}/seed-{plan['seed']}/locomo-{plan['history']}] "
+                    f"[{memory}/{plan['task']}/seed-{plan['seed']}/locomo-{plan['history']}] "
                     f"{position + 1}/{len(plan['events'])} {kind}",
                     flush=True,
                 )
@@ -246,7 +313,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--model", required=True)
-    parser.add_argument("--memory", required=True, help="Memory method (available: none)")
+    parser.add_argument("--memory", required=True, choices=MEMORIES)
+    parser.add_argument("--memory-tokens", type=int, default=DEFAULT_BUDGET)
     parser.add_argument("--output", type=Path, default=Path("outputs/runs"))
     parser.add_argument("--url", default=DEFAULT_URL)
     parser.add_argument("--effort", default="medium")
@@ -254,7 +322,7 @@ def main():
     parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument("--judge", action="store_true", help="Grade each QA before the next event")
     parser.add_argument("--tokenizer", type=Path, help="Local tokenizer.json for memory payloads")
-    parser.add_argument("--resume-dir", type=Path, help="Fixed directory for a resumable B0 run")
+    parser.add_argument("--resume-dir", type=Path, help="Fixed directory for a resumable run")
     args = parser.parse_args()
     run_stream(
         args.manifest,
@@ -267,6 +335,7 @@ def main():
         timeout=args.timeout,
         judge=args.judge,
         tokenizer=args.tokenizer,
+        memory_tokens=args.memory_tokens,
         resume_dir=args.resume_dir,
     )
 

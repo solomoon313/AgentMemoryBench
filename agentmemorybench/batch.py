@@ -1,9 +1,10 @@
-"""Freeze and run independent No Memory streams, in order within each stream."""
+"""Run matched online streams, in order within each stream."""
 
 import argparse
 import csv
 import json
 import os
+import shutil
 from functools import partial
 from multiprocessing import get_context
 from pathlib import Path
@@ -12,7 +13,7 @@ from .environments import TASKS, Controller
 from .environments.controller import DEFAULT_URL
 from .environments.locomo import PUBLIC, load_histories
 from .evaluation.locomo import MODEL, judge_api_key
-from .runner import run_stream
+from .runner import DEFAULT_BUDGET, MEMORIES, run_stream
 from .scenarios.mixed_stream import DOMAINS, assignments, write_plan
 
 
@@ -50,7 +51,18 @@ def freeze(root: Path, suite: str, seeds: list[int], controller: Controller, dat
     return streams
 
 
-def run_one(slug: str, *, root: Path, url: str, model: str, retries: int) -> tuple[str, bool]:
+def run_one(
+    slug: str,
+    memory: str = "none",
+    *,
+    root: Path,
+    url: str,
+    model: str,
+    retries: int,
+    tokenizer: Path | None = None,
+    memory_tokens: int = DEFAULT_BUDGET,
+) -> tuple[str, bool]:
+    name = slug if memory == "none" else f"{memory}/{slug}"
     for attempt in range(retries + 1):
         try:
             run_stream(
@@ -58,17 +70,19 @@ def run_one(slug: str, *, root: Path, url: str, model: str, retries: int) -> tup
                 root / "runs",
                 Controller(url),
                 model=model,
-                memory="none",
+                memory=memory,
+                tokenizer=tokenizer if memory != "none" else None,
+                memory_tokens=memory_tokens,
                 judge=True,
-                resume_dir=root / "runs" / slug,
+                resume_dir=root / "runs" / name,
             )
-            return slug, True
+            return name, True
         except Exception as exc:
             # Isolate a failed stream without discarding progress on the others.
-            print(f"[{slug}] attempt {attempt + 1}: {type(exc).__name__}: {exc}", flush=True)
+            print(f"[{name}] attempt {attempt + 1}: {type(exc).__name__}: {exc}", flush=True)
             if isinstance(exc, ValueError):
                 break
-    return slug, False
+    return name, False
 
 
 def report(root: Path, streams: list[str]):
@@ -92,6 +106,9 @@ def report(root: Path, streams: list[str]):
                 successes=cost["execution_successes"],
                 success_rate=cost["execution_successes"] / execution,
                 agent_tokens=cost["total"]["agent_tokens"],
+                embedding_tokens=cost["total"]["embedding_tokens"],
+                injected_tokens=cost["total"]["injected_tokens"],
+                writes=cost["total"]["actual_writes"],
                 actions=cost["total"]["action_count"],
                 judge_calls=cost["total"]["judge_calls"],
                 wall_elapsed_s=cost["wall_elapsed_s"],
@@ -101,7 +118,7 @@ def report(root: Path, streams: list[str]):
     with path.open("w", newline="", encoding="utf-8") as file:
         fields = (
             "stream status qa qa_correct qa_accuracy execution successes success_rate "
-            "agent_tokens actions judge_calls wall_elapsed_s"
+            "agent_tokens embedding_tokens injected_tokens writes actions judge_calls wall_elapsed_s"
         ).split()
         writer = csv.DictWriter(file, fieldnames=fields)
         writer.writeheader()
@@ -116,6 +133,10 @@ def main():
     parser.add_argument("--model", default="Qwen/Qwen3.8-27B")
     parser.add_argument("--url", default=DEFAULT_URL)
     parser.add_argument("--data", type=Path, default=PUBLIC)
+    parser.add_argument("--memory", choices=MEMORIES, nargs="+", default=["none"])
+    parser.add_argument("--memory-tokens", type=int, default=DEFAULT_BUDGET)
+    parser.add_argument("--tokenizer", type=Path)
+    parser.add_argument("--plans-from", type=Path, help="Existing suite directory with batch.json")
     parser.add_argument("--jobs", type=int, default=2, help="Maximum simultaneous streams")
     parser.add_argument("--seeds", type=int, nargs="+")
     parser.add_argument(
@@ -126,6 +147,8 @@ def main():
     seeds = args.seeds or ([1] if args.suite == "smoke" else [1, 2, 3])
     if args.jobs < 1 or args.retries < 0 or len(seeds) != len(set(seeds)):
         parser.error("Use positive jobs, nonnegative retries and distinct seeds")
+    if len(set(args.memory)) != len(args.memory):
+        parser.error("Specify each memory method once")
 
     root = args.output / args.suite
     index = root / "batch.json"
@@ -133,34 +156,66 @@ def main():
         suite=args.suite,
         seeds=seeds,
         model=args.model,
-        memory="none",
+        memory="none" if args.memory == ["none"] else args.memory,
         effort="medium",
         judge_model=MODEL,
     )
+    if args.memory != ["none"]:
+        if not args.plan_only and (
+            not args.tokenizer or not args.tokenizer.is_file() or args.memory_tokens < 1
+        ):
+            parser.error("Retrieval requires a local --tokenizer and positive --memory-tokens")
+        settings["memory_tokens"] = args.memory_tokens
     if index.exists():
         batch = json.loads(index.read_text(encoding="utf-8"))
         if batch["settings"] != settings:
             parser.error(f"Different batch settings in {root}. Choose a new --output.")
         streams = batch["streams"]
     else:
-        streams = freeze(root, args.suite, seeds, Controller(args.url), args.data)
+        if args.plans_from:
+            source = json.loads((args.plans_from / "batch.json").read_text(encoding="utf-8"))
+            if any(source["settings"][k] != settings[k] for k in ("suite", "seeds")):
+                parser.error("Source plans must have the same suite and seeds")
+            streams = source["streams"]
+            for slug in streams:
+                dest = root / "plans" / slug
+                dest.mkdir(parents=True, exist_ok=True)
+                for name in ("manifest.json", "questions.jsonl"):
+                    shutil.copyfile(args.plans_from / "plans" / slug / name, dest / name)
+        else:
+            streams = freeze(root, args.suite, seeds, Controller(args.url), args.data)
         index.write_text(
             json.dumps(dict(settings=settings, streams=streams), indent=2), encoding="utf-8"
         )
-    pending = [s for s in streams if not (root / "runs" / s / "cost.json").exists()]
-    print(f"{index} | {len(streams)} streams, {len(pending)} remaining", flush=True)
+    jobs = {
+        slug if method == "none" else f"{method}/{slug}": (slug, method)
+        for slug in streams
+        for method in args.memory
+    }
+    pending = [
+        job for name, job in jobs.items() if not (root / "runs" / name / "cost.json").exists()
+    ]
+    print(f"{index} | {len(jobs)} runs, {len(pending)} remaining", flush=True)
     if args.plan_only:
         return
     failed = []
     if pending:
         os.environ["SILICONFLOW_API_KEY"] = judge_api_key()
-        worker = partial(run_one, root=root, url=args.url, model=args.model, retries=args.retries)
+        worker = partial(
+            run_one,
+            root=root,
+            url=args.url,
+            model=args.model,
+            retries=args.retries,
+            tokenizer=args.tokenizer,
+            memory_tokens=args.memory_tokens,
+        )
         # LoCoMo-Refined shares a judge client inside each process.
         with get_context("spawn").Pool(min(args.jobs, len(pending))) as pool:
-            for slug, ok in pool.imap_unordered(worker, pending):
+            for slug, ok in pool.starmap(worker, pending, chunksize=1):
                 if not ok:
                     failed.append(slug)
-    report(root, streams)
+    report(root, list(jobs))
     if failed:
         raise SystemExit("Incomplete streams: " + ", ".join(failed))
 
