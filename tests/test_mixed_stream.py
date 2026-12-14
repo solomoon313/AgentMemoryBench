@@ -4,11 +4,13 @@ import sys
 from collections import Counter
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from agentmemorybench import runner
 from agentmemorybench.environments.locomo import PUBLIC, History, load_histories
+from agentmemorybench.memories.base import MemoryQuery
 from agentmemorybench.scenarios import mixed_stream as ms
 
 
@@ -123,6 +125,8 @@ def test_unknown_memory_cannot_label_a_no_memory_run(tmp_path):
 
 
 def test_stream_boundaries(tmp_path, monkeypatch):
+    bank = Mock(wraps=runner.NoMemory())
+    monkeypatch.setattr(runner, "NoMemory", lambda: bank)
     events = [
         dict(kind="session", session=1, text="first-dialogue"),
         dict(kind="qa", qa_id="one", question="first-question"),
@@ -152,10 +156,14 @@ def test_stream_boundaries(tmp_path, monkeypatch):
         assert first["qa_id"] == "one" and first["llm_score"] == 0
         previous = (directory.parent / "events.jsonl").read_text().splitlines()
         assert json.loads(previous[-1])["reward"] == 0
-        inputs.append(kwargs.get("memory", ""))
+        inputs.append(kwargs["memory"]("Count rows"))
         directory.mkdir()
         path = directory / "db.json"
-        path.write_text(json.dumps({"turns": [{"action": "private-db-action"}], "reward": 1}))
+        initial = {"messages": [{"role": "user", "content": "Count rows"}]}
+        action = {"role": "assistant", "content": "42"}
+        terminal = {"finish": True, "messages": [{"role": "tool", "content": "secret-grade"}]}
+        turns = [{"action": action, "response": terminal}]
+        path.write_text(json.dumps({"initial": initial, "turns": turns, "reward": 1}))
         return path
 
     @contextmanager
@@ -176,6 +184,14 @@ def test_stream_boundaries(tmp_path, monkeypatch):
     run = runner.run_stream(manifest, tmp_path, None, model="local", memory="none", judge=True)
     assert (run / "scored.jsonl").exists()
     assert inputs == ["first-question", "", "second-question", "third-question"]
+    queries = [call.args[0] for call in bank.search.call_args_list]
+    assert [q.position for q in queries] == [1, 2, 3, 5]
+    assert queries[1] == MemoryQuery(2, "dbbench-std", "Count rows")
+    updates = [call.args[0] for call in bank.update.call_args_list]
+    assert [u.kind for u in updates] == [event["kind"] for event in events]
+    assert [u.feedback for u in updates] == [None, 0, 1, 1, None, 1]
+    assert [m["content"] for m in updates[1].messages] == ["first-question", "private-prediction"]
+    assert [m["content"] for m in updates[2].messages] == ["Count rows", "42"]
     records = [json.loads(line) for line in (run / "events.jsonl").read_text().splitlines()]
     assert [row["reward"] for row in records if row["kind"] == "qa"] == [0, 1, 1]
     assert [row["kind"] for row in records] == [event["kind"] for event in events]
@@ -185,6 +201,8 @@ def test_stream_boundaries(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("judge", [True, False])
 def test_grading_failure_stops_stream_and_ungraded_mode_skips_judge(tmp_path, monkeypatch, judge):
+    bank = Mock(wraps=runner.NoMemory())
+    monkeypatch.setattr(runner, "NoMemory", lambda: bank)
     manifest = tmp_path / "manifest.json"
     events = [dict(kind="qa", qa_id=q, question=q) for q in ("one", "two")]
     manifest.write_text(json.dumps(dict(task="db", seed=1, history=0, events=events)))
@@ -203,11 +221,13 @@ def test_grading_failure_stops_stream_and_ungraded_mode_skips_judge(tmp_path, mo
         with pytest.raises(RuntimeError, match="judge unavailable"):
             runner.run_stream(manifest, tmp_path, None, model="local", memory="none", judge=True)
         assert calls == ["one"]
+        bank.update.assert_not_called()
         run = next(tmp_path.rglob("predictions.jsonl")).parent
         assert json.loads((run / "predictions.jsonl").read_text())["qa_id"] == "one"
         assert not (run / "scored.jsonl").read_text()
     else:
         run = runner.run_stream(manifest, tmp_path, None, model="local", memory="none")
         assert calls == ["one", "two"]
+        assert [call.args[0].feedback for call in bank.update.call_args_list] == [None, None]
         assert not (run / "scored.jsonl").exists()
         assert "reward" not in (run / "events.jsonl").read_text()

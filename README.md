@@ -172,9 +172,11 @@ python -m agentmemorybench.runner \
 
 Each session is a learning event. Each scored target opens a fresh Claude Code
 workspace. QA uses one model turn with no tools. Execution uses the worker's MCP
-tools. With `--memory none`, the runner logs session positions and skips all
-cross-episode memory reads and writes. Each target sees only its own prompt
-and tool feedback.
+tools. With `--memory none` (B0), the fixed-access hooks run without storing
+or retrieving any history. Search returns an empty list for each QA or live
+worker request. Updates discard every session, prediction and trajectory,
+regardless of feedback. The agent can still use tool results within its episode.
+Every B0 event has `read_positions: []` and `written: false`.
 
 The plan keeps references in a separate `questions.jsonl`. Each run records
 `manifest.json`, `events.jsonl` with memory source positions and QA usage,

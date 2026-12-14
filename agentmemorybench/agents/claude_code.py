@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import time
+from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -154,7 +155,7 @@ def run_episode(
     effort: str = "medium",
     executable: str = "claude",
     timeout: float = 600,
-    memory: str = "",
+    memory: str | Callable[[str], str] = "",
 ) -> Path:
     if task not in controller.list_workers():
         raise ValueError(f"{task} is not registered at {controller.base_url}")
@@ -177,7 +178,8 @@ def run_episode(
                 effort=effort,
                 executable=executable,
                 timeout=timeout,
-                memory=memory,
+                # The worker supplies the live request after any examples.
+                memory=memory(session.messages[-1]["content"]) if callable(memory) else memory,
             )
             trace["cli"] = result
             check_result(result)

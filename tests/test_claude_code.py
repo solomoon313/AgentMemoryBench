@@ -177,7 +177,14 @@ def test_worker_episode(api, monkeypatch, tmp_path, task, tool, key, value, stat
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(event))
 
     monkeypatch.setattr(subprocess, "run", cli)
-    path = run_episode(controller, 0, tmp_path, task=task, model="local-model")
+    queries = []
+
+    def recall(question):
+        queries.append(question)
+        return ""
+
+    path = run_episode(controller, 0, tmp_path, task=task, model="local-model", memory=recall)
+    assert queries == ["Live question"]
     trace = json.loads(path.read_text(encoding="utf-8"))
     assert trace["status"] == status and trace["index"] == "0"
     assert requests[2][3] == {"name": task, "index": "0"}
