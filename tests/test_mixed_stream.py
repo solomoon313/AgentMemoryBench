@@ -116,8 +116,13 @@ def test_quota_reuse_and_controlled_pairing(seed):
                 assert [e.get("qa_id") for e in left] == [e.get("qa_id") for e in right]
 
 
-@pytest.mark.parametrize("memory", ["recent", "none"])
-def test_stream_boundaries(tmp_path, monkeypatch, memory):
+def test_unknown_memory_cannot_label_a_no_memory_run(tmp_path):
+    with pytest.raises(ValueError, match="Unknown memory method"):
+        runner.run_stream(tmp_path / "manifest.json", tmp_path, None, model="local", memory="typo")
+    assert not list(tmp_path.iterdir())
+
+
+def test_stream_boundaries(tmp_path, monkeypatch):
     events = [
         dict(kind="session", session=1, text="first-dialogue"),
         dict(kind="qa", qa_id="one", question="first-question"),
@@ -147,44 +152,10 @@ def test_stream_boundaries(tmp_path, monkeypatch, memory):
         assert first["qa_id"] == "one" and first["llm_score"] == 0
         previous = (directory.parent / "events.jsonl").read_text().splitlines()
         assert json.loads(previous[-1])["reward"] == 0
-        inputs.append(kwargs["memory"])
+        inputs.append(kwargs.get("memory", ""))
         directory.mkdir()
         path = directory / "db.json"
-        path.write_text(
-            json.dumps(
-                {
-                    "initial": {"messages": [{"role": "user", "content": "db-query"}]},
-                    "turns": [
-                        {
-                            "action": {"role": "assistant", "tool_calls": [{"id": "live"}]},
-                            "response": {
-                                "finish": False,
-                                "messages": [
-                                    {
-                                        "role": "tool",
-                                        "tool_call_id": "live",
-                                        "content": "visible-row",
-                                    },
-                                    {
-                                        "role": "tool",
-                                        "tool_call_id": "old",
-                                        "content": "unrelated-row",
-                                    },
-                                ],
-                            },
-                        },
-                        {
-                            "action": {"role": "assistant", "content": "action"},
-                            "response": {
-                                "finish": True,
-                                "messages": [{"role": "tool", "content": "secret-grade"}],
-                            },
-                        },
-                    ],
-                    "reward": 1,
-                }
-            )
-        )
+        path.write_text(json.dumps({"turns": [{"action": "private-db-action"}], "reward": 1}))
         return path
 
     @contextmanager
@@ -202,22 +173,13 @@ def test_stream_boundaries(tmp_path, monkeypatch, memory):
     monkeypatch.setattr(runner, "online_judge", judge)
     monkeypatch.setattr(subprocess, "run", cli)
     monkeypatch.setattr(runner, "run_episode", execute)
-    run = runner.run_stream(manifest, tmp_path, None, model="local", memory=memory, judge=True)
+    run = runner.run_stream(manifest, tmp_path, None, model="local", memory="none", judge=True)
     assert (run / "scored.jsonl").exists()
-    assert len(inputs) == 4
-    assert all("private-prediction" not in x and "secret-grade" not in x for x in inputs)
-    assert all("future-dialogue" not in x for x in inputs[:3])
+    assert inputs == ["first-question", "", "second-question", "third-question"]
     records = [json.loads(line) for line in (run / "events.jsonl").read_text().splitlines()]
     assert [row["reward"] for row in records if row["kind"] == "qa"] == [0, 1, 1]
-    assert all(not row["written"] for row in records if row["kind"] == "qa")
-    if memory == "recent":
-        assert "visible-row" in inputs[2] and "unrelated-row" not in inputs[2]
-        assert "first-dialogue" in inputs[1] and "db-query" in inputs[2]
-        assert "first-dialogue" not in inputs[3] and "future-dialogue" in inputs[3]
-        assert records[-1]["read_positions"] == [2, 4]
-    else:
-        assert inputs == ["first-question", "", "second-question", "third-question"]
-        assert not any(r["written"] for r in records)
+    assert [row["kind"] for row in records] == [event["kind"] for event in events]
+    assert all(row["read_positions"] == [] and not row["written"] for row in records)
     assert len((run / "predictions.jsonl").read_text().splitlines()) == 3
 
 

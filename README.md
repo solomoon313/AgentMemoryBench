@@ -127,8 +127,9 @@ On DSW, with the five workers, Python environment, local Qwen gateway on port
 bash scripts/check_stream.sh --judge
 ```
 
-This runs the first two LoCoMo-6 QA and DB pairs for seed 1. It stores the
-plan and run under `/mnt/data/AgentMemoryBench/outputs/check-stream`.
+This runs the first two LoCoMo-6 QA and DB pairs for seed 1 with `--memory none`.
+The agent has no access to past dialogue, so this check can produce low QA scores.
+It stores the plan and run under `/mnt/data/AgentMemoryBench/outputs/check-stream`.
 With `--judge`, the runner reads `SILICONFLOW_API_KEY` once before the first
 event or prompts for it without echo. It grades each QA immediately after the
 agent answers and waits for the score before running the next event. Omit
@@ -171,10 +172,9 @@ python -m agentmemorybench.runner \
 
 Each session is a learning event. Each scored target opens a fresh Claude Code
 workspace. QA uses one model turn with no tools. Execution uses the worker's MCP
-tools. The `none` baseline discards all learning events and sees only the current
-request and its own tool feedback. The `recent` diagnostic recalls the latest
-session and latest execution in chronological order. It stores the execution
-request, agent actions and visible tool outputs. QA never writes memory.
+tools. With `--memory none`, the runner logs session positions and skips all
+cross-episode memory reads and writes. Each target sees only its own prompt
+and tool feedback.
 
 The plan keeps references in a separate `questions.jsonl`. Each run records
 `manifest.json`, `events.jsonl` with memory source positions and QA usage,
@@ -182,8 +182,8 @@ The plan keeps references in a separate `questions.jsonl`. Each run records
 saved before grading. The runner appends each graded row to `scored.jsonl`
 and records its true `llm_score` as the event's `reward`. QA `elapsed_s`
 includes grading time, also reported separately as `judge_elapsed_s`.
-The reward is available before the memory write decision. Ordinary online QA
-remains read-only. A judge exception stops the stream and leaves completed
+The runner records the reward before moving to the next event.
+A judge exception stops the stream and leaves completed
 scores and the pending prediction on disk. When rescoring an interrupted run,
 limit the questions file to answered IDs to avoid grading future questions as empty.
 

@@ -17,4 +17,4 @@ python -m agentmemorybench.scenarios.mixed_stream \
     --task db --history 6 --seed 1 --pairs 2 --output "$out/plans"
 python -m agentmemorybench.runner \
     --manifest "$out/plans/db/seed-1/locomo-6/smoke-2/manifest.json" \
-    --model Qwen/Qwen3.8-27B --memory recent --output "$out/runs" "$@"
+    --model Qwen/Qwen3.8-27B --memory none --output "$out/runs" "$@"

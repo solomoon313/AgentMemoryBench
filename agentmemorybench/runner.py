@@ -9,9 +9,7 @@ from pathlib import Path
 from .agents.claude_code import check_result, run_claude, run_episode
 from .environments import Controller
 from .environments.controller import DEFAULT_URL
-from .environments.session import tool_observations
 from .evaluation.locomo import online_judge
-from .memories.recent import Recent
 
 
 def run_stream(
@@ -26,6 +24,8 @@ def run_stream(
     timeout: float = 600,
     judge: bool = False,
 ) -> Path:
+    if memory != "none":
+        raise ValueError(f"Unknown memory method {memory!r}. Available: none")
     plan = json.loads(manifest.read_text(encoding="utf-8"))
     run = (
         output
@@ -43,7 +43,6 @@ def run_stream(
         ),
         encoding="utf-8",
     )
-    buffer = Recent() if memory == "recent" else None
     predictions = run / "predictions.jsonl"
     rewards = []
     qa_rewards = []
@@ -55,18 +54,13 @@ def run_stream(
     ):
         for position, event in enumerate(plan["events"]):
             kind = event["kind"]
-            record = {"position": position, "kind": kind}
+            record = {"position": position, "kind": kind, "read_positions": [], "written": False}
             started = time.monotonic()
-            entries = buffer.search() if buffer and kind != "session" else []
-            record["read_positions"] = [i for i, _ in entries]
-            recalled = "\n\n".join(text for _, text in entries)
 
             if kind == "session":
-                if buffer:
-                    buffer.update(kind, position, event["text"])
-                record.update(session=event["session"], written=bool(buffer))
+                record["session"] = event["session"]
             elif kind == "qa":
-                result = run_claude(None, question=event["question"], memory=recalled, **config)
+                result = run_claude(None, question=event["question"], **config)
                 check_result(result)
                 prediction = dict(qa_id=event["qa_id"], predicted_answer=result["result"])
                 print(json.dumps(prediction, ensure_ascii=False), file=answers, flush=True)
@@ -81,15 +75,12 @@ def run_stream(
                     print(f"QA {event['qa_id']} | reward={record['reward']:g}", flush=True)
                 else:
                     print(f"QA {event['qa_id']} | ungraded", flush=True)
-                # Online QA is read-only. Repair can derive feedback from the true reward here.
-                record["written"] = False
             elif kind == "execution":
                 path = run_episode(
                     controller,
                     event["index"],
                     run / "traces",
                     task=event["task"],
-                    memory=recalled,
                     **config,
                 )
                 trace = json.loads(path.read_text(encoding="utf-8"))
@@ -100,15 +91,7 @@ def run_stream(
                     trace=path.relative_to(run).as_posix(),
                     reward=trace["reward"],
                     actions=len(trace["turns"]),
-                    written=bool(buffer),
                 )
-                if buffer:
-                    # Only the live request, actions and nonterminal tool observations.
-                    visible = [trace["initial"]["messages"][-1]]
-                    for turn in trace["turns"]:
-                        visible.append(turn["action"])
-                        visible.extend(tool_observations(turn))
-                    buffer.update(kind, position, json.dumps(visible, ensure_ascii=False))
             else:
                 raise ValueError(f"Unknown event kind {kind}")
             record["elapsed_s"] = round(time.monotonic() - started, 3)
@@ -124,7 +107,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--model", required=True)
-    parser.add_argument("--memory", choices=["none", "recent"], required=True)
+    parser.add_argument("--memory", required=True, help="Memory method (available: none)")
     parser.add_argument("--output", type=Path, default=Path("outputs/runs"))
     parser.add_argument("--url", default=DEFAULT_URL)
     parser.add_argument("--effort", default="medium")

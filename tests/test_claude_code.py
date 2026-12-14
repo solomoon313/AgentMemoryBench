@@ -39,11 +39,17 @@ def db(api, monkeypatch):
 def test_one_cli_multiple_mcp_calls(db, monkeypatch, tmp_path):
     controller, requests, replies = db
     observation = {"role": "tool", "content": "value-42", "tool_call_id": "call_37_1"}
+    unrelated = {"role": "tool", "content": "old-row", "tool_call_id": "call_37_0"}
     replies.extend(
         [
             (
                 200,
-                {"status": "running", "finish": False, "reward": 0, "messages": [observation]},
+                {
+                    "status": "running",
+                    "finish": False,
+                    "reward": 0,
+                    "messages": [unrelated, observation],
+                },
                 None,
             ),
             (
@@ -71,7 +77,7 @@ def test_one_cli_multiple_mcp_calls(db, monkeypatch, tmp_path):
                 invalid = await mcp.call_tool("execute_sql", {})
                 assert invalid.isError
                 rows = await mcp.call_tool("execute_sql", {"query": "SELECT value"})
-                assert rows.content[0].text == "value-42"
+                assert [row.text for row in rows.content] == ["value-42"]
                 final = await mcp.call_tool(
                     "commit_final_answer", {"answers": [rows.content[0].text]}
                 )
