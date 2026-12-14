@@ -78,6 +78,20 @@ def schedule(history: History, draws: list, user: int, seed: int, pairs: int | N
     return events, references
 
 
+def write_plan(dest: Path, task: str, seed: int, user: int, history: History, draws: list, pairs):
+    events, refs = schedule(history, draws, user, seed, pairs)
+    manifest = dict(
+        task=task, seed=seed, history=user, pairs=pairs, excluded=history.excluded, events=events
+    )
+    dest.mkdir(parents=True, exist_ok=True)
+    path = dest / "manifest.json"
+    with (dest / "questions.jsonl").open("w", encoding="utf-8") as file:
+        for row in refs:
+            print(json.dumps(row, ensure_ascii=False), file=file)
+    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"{path} | QA={len(refs)} execution={len(refs)} excluded={len(history.excluded)}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--task", choices=[*DOMAINS, "balanced-5", "ms-all"], required=True)
@@ -101,25 +115,10 @@ def main():
     for user, history in histories.items():
         if args.history is not None and user != args.history:
             continue
-        events, refs = schedule(history, draws[user], user, args.seed, args.pairs)
-        manifest = dict(
-            task=args.task,
-            seed=args.seed,
-            history=user,
-            pairs=args.pairs,
-            excluded=history.excluded,
-            events=events,
-        )
         dest = args.output / args.task / f"seed-{args.seed}" / f"locomo-{user}"
         if args.pairs:
             dest /= f"smoke-{args.pairs}"
-        dest.mkdir(parents=True, exist_ok=True)
-        path = dest / "manifest.json"
-        path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-        with (dest / "questions.jsonl").open("w", encoding="utf-8") as file:
-            for row in refs:
-                print(json.dumps(row, ensure_ascii=False), file=file)
-        print(f"{path} | QA={len(refs)} execution={len(refs)} excluded={len(history.excluded)}")
+        write_plan(dest, args.task, args.seed, user, history, draws[user], args.pairs)
 
 
 if __name__ == "__main__":

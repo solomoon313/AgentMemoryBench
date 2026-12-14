@@ -15,7 +15,7 @@ BASE_URL = "https://api.siliconflow.cn/v1"
 MODEL = "Qwen/Qwen3-14B"
 
 
-def _api_key() -> str:
+def judge_api_key() -> str:
     if not (SRC / "evaluate.py").is_file():
         raise SystemExit("Run bash scripts/setup_judge.sh first.")
     key = os.getenv("SILICONFLOW_API_KEY") or getpass("SiliconFlow API key (hidden): ")
@@ -27,7 +27,7 @@ def _api_key() -> str:
 @contextmanager
 def online_judge(questions: Path):
     """Reuse one judge client and event loop across the stream's synchronous decisions."""
-    key = _api_key()
+    key = judge_api_key()
     with questions.open(encoding="utf-8") as file:
         references = {row["qa_id"]: row for row in map(json.loads, file)}
 
@@ -110,7 +110,7 @@ def score(questions: Path, predictions: Path, output: Path) -> None:
             **os.environ,
             "EVALUATOR_MODEL": MODEL,
             "EVALUATOR_API_BASE": BASE_URL,
-            "EVALUATOR_API_KEY": _api_key(),
+            "EVALUATOR_API_KEY": judge_api_key(),
         },
         check=True,
     )

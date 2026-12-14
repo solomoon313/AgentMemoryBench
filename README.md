@@ -136,6 +136,48 @@ agent answers and waits for the score before running the next event. Omit
 `--judge` for local inference only. Ungraded QA have no reward.
 The smoke run checks the integration and does not enter the paper results.
 
+### Run resumable B0 batches on DSW
+
+Start with a small parallel check. The other two commands only freeze schedules.
+
+```bash
+bash scripts/run_b0.sh smoke --jobs 2
+bash scripts/run_b0.sh controlled --plan-only
+bash scripts/run_b0.sh ms-all --plan-only
+```
+
+| Suite | Histories and tasks | Default seeds | Streams | QA + execution targets |
+| --- | --- | --- | ---: | ---: |
+| `smoke` | First two pairs of history 6 for each of DB and OS | 1 | 2 | 4 + 4 |
+| `controlled` | Histories 6 and 2, each with five single domains and balanced-5 | 1, 2, 3 | 36 | 3,582 + 3,582 |
+| `ms-all` | All ten histories, each with five domains mixed | 1, 2, 3 | 30 | 2,565 + 2,565 |
+
+Remove `--plan-only` to run a frozen suite with Qwen3.8-27B at medium effort.
+The parent process reads `SILICONFLOW_API_KEY` or prompts once for the batch.
+Each QA is graded immediately and may incur SiliconFlow charges. Up to
+`--jobs` streams (default 2) run in separate processes. Each follows its own
+event order. To test a subset, use e.g. `--seeds 1 --output /mnt/data/AgentMemoryBench/outputs/pilot`.
+
+The default root is `/mnt/data/AgentMemoryBench/outputs/b0-qwen38/<suite>/`.
+Keep `batch.json` and `plans/` unchanged. Rerun the same command to continue.
+You can change the job count. Choose a fresh `--output` for different seeds,
+data, model settings or a new experiment. Run one launcher per output suite.
+
+Each stream under `runs/` saves completed events to `checkpoints/`, including
+zero rewards. If grading fails after an answer is saved, the next attempt
+grades that answer directly. An interrupted execution restarts its episode.
+The launcher allows one extra attempt per stream on errors by default
+(`--retries 0` disables it). Configuration and data validation errors stop
+that stream immediately. Other streams continue. The launcher exits with a
+nonzero status if streams remain unfinished.
+
+At batch end, `summary.csv` lists one row per stream. Only streams with
+`cost.json` contribute measurements. Incomplete rows have blank metrics.
+Resumed totals cover completed events and any reused answer, excluding
+downtime and discarded attempts. For one standalone B0 stream, pass
+`--resume-dir PATH` to `agentmemorybench.runner` to enable the same checkpoints.
+Stateful memory methods will need their own memory snapshots before resuming.
+
 ### Freeze a schedule
 
 Run `bash scripts/setup_judge.sh` once to install the pinned LoCoMo-Refined

@@ -4,6 +4,7 @@ import argparse
 import json
 import time
 from contextlib import nullcontext
+from hashlib import sha256
 from pathlib import Path
 
 from .agents.claude_code import check_result, run_claude, run_episode
@@ -29,6 +30,7 @@ def run_stream(
     timeout: float = 600,
     judge: bool = False,
     tokenizer: Path | None = None,
+    resume_dir: Path | None = None,
 ) -> Path:
     if memory != "none":
         raise ValueError(f"Unknown memory method {memory!r}. Available: none")
@@ -41,15 +43,14 @@ def run_stream(
         encoder.no_padding()
         encoder.no_truncation()
     plan = json.loads(manifest.read_text(encoding="utf-8"))
-    run = (
+    run = resume_dir or (
         output
         / plan["task"]
         / memory
         / f"seed-{plan['seed']}"
         / f"locomo-{plan['history']}-{time.time_ns()}"
     )
-    run.mkdir(parents=True)
-    print(f"Run: {run}", flush=True)
+    run.mkdir(parents=True, exist_ok=resume_dir is not None)
     config = dict(model=model, effort=effort, executable=executable, timeout=timeout)
     settings = dict(
         memory=memory,
@@ -57,26 +58,65 @@ def run_stream(
         judge_model=JUDGE_MODEL if judge else None,
         tokenizer=str(tokenizer) if tokenizer else None,
     )
-    (run / "manifest.json").write_text(
-        json.dumps({**plan, **config, **settings}, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    questions = manifest.with_name("questions.jsonl")
+    saved = run / "manifest.json"
+    spec = {**plan, **config, **settings}
+    checkpoints = run / "checkpoints"
+    completed = []
+    if resume_dir is not None:
+        if judge:
+            spec["references_sha256"] = sha256(questions.read_bytes()).hexdigest()
+        if saved.exists():
+            if json.loads(saved.read_text(encoding="utf-8")) != spec:
+                raise ValueError(f"Different plan or run settings in {run}")
+            if (run / "cost.json").exists():
+                print(f"Already complete: {run}", flush=True)
+                return run
+        checkpoints.mkdir(exist_ok=True)
+        # Only B0 is stateless. Restoring later methods also requires their memory state.
+        for i, path in enumerate(sorted(checkpoints.glob("*.done.json"))):
+            item = json.loads(path.read_text(encoding="utf-8"))
+            if item["record"]["position"] != i:
+                raise ValueError(f"Missing checkpoint at position {i} in {run}")
+            completed.append(item)
+    if not saved.exists():
+        saved.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"Run: {run} | saved events {len(completed)}/{len(plan['events'])}", flush=True)
     predictions = run / "predictions.jsonl"
     rewards = []
     qa_rewards = []
     costs = []
     with (
-        online_judge(manifest.with_name("questions.jsonl")) if judge else nullcontext() as grade,
+        online_judge(questions) if judge else nullcontext() as grade,
         (run / "scored.jsonl").open("w", encoding="utf-8") if judge else nullcontext() as scored,
         (run / "events.jsonl").open("w", encoding="utf-8") as log,
         predictions.open("w", encoding="utf-8") as answers,
     ):
-        stream_started = time.monotonic()
+        # Recreate the JSONL views from closed checkpoint files. OSS needs no append support.
+        prior_wall = 0.0
+        for item in completed:
+            record = item["record"]
+            prior_wall = item["wall_s"]
+            kind = record["kind"]
+            if kind == "qa":
+                prediction = dict(qa_id=record["qa_id"], predicted_answer=record["cli"]["result"])
+                print(json.dumps(prediction, ensure_ascii=False), file=answers)
+                if judge:
+                    print(json.dumps(item["score"], ensure_ascii=False), file=scored)
+                    qa_rewards.append(record["reward"])
+            elif kind == "execution":
+                rewards.append(record["reward"])
+            costs.append({"kind": kind, "cost": record["cost"]})
+            print(json.dumps(record, ensure_ascii=False), file=log)
+        stream_started = time.monotonic() - prior_wall
         for position, event in enumerate(plan["events"]):
+            if position < len(completed):
+                continue
             kind = event["kind"]
             task = event.get("task", "locomo")
             record = {"position": position, "kind": kind, "read_positions": []}
             cli = None
+            row = None
             search, update = MemoryUsage(), MemoryUsage()
             grading = dict(judge_calls=0, judge_input_tokens=0, judge_output_tokens=0)
             started = time.monotonic()
@@ -101,11 +141,26 @@ def run_stream(
                 messages = [{"role": "user", "content": event["text"]}]
             elif kind == "qa":
                 question = event["question"]
-                cli = run_claude(None, question=question, memory=recall(question), **config)
-                check_result(cli)
+                pending = checkpoints / f"{position:06d}.answer.json"
+                if resume_dir is not None and pending.exists():
+                    answer = json.loads(pending.read_text(encoding="utf-8"))
+                    record = answer["record"]
+                    cli = record["cli"]
+                    search = MemoryUsage(**answer["search"])
+                    started -= answer["elapsed_s"]
+                    stream_started -= answer["elapsed_s"]
+                    print(f"Restored prediction: {event['qa_id']}", flush=True)
+                else:
+                    cli = run_claude(None, question=question, memory=recall(question), **config)
+                    check_result(cli)
+                    record.update(qa_id=event["qa_id"], cli=cli)
+                    if resume_dir is not None and judge:
+                        answer = dict(
+                            record=record, search=vars(search), elapsed_s=time.monotonic() - started
+                        )
+                        pending.write_text(json.dumps(answer, ensure_ascii=False), encoding="utf-8")
                 prediction = dict(qa_id=event["qa_id"], predicted_answer=cli["result"])
                 print(json.dumps(prediction, ensure_ascii=False), file=answers, flush=True)
-                record.update(qa_id=event["qa_id"], cli=cli)
                 if grade:
                     grading_started = time.monotonic()
                     row = grade(prediction, usage=grading)
@@ -154,12 +209,24 @@ def run_stream(
             )
             record["elapsed_s"] = round(time.monotonic() - started, 6)
             record["cost"] = event_cost(record, cli, search, update, grading)
+            if resume_dir is not None:
+                item = dict(record=record, score=row, wall_s=time.monotonic() - stream_started)
+                (checkpoints / f"{position:06d}.done.json").write_text(
+                    json.dumps(item, ensure_ascii=False), encoding="utf-8"
+                )
+                print(
+                    f"[{plan['task']}/seed-{plan['seed']}/locomo-{plan['history']}] "
+                    f"{position + 1}/{len(plan['events'])} {kind}",
+                    flush=True,
+                )
             costs.append({"kind": kind, "cost": record["cost"]})
             print(json.dumps(record, ensure_ascii=False), file=log, flush=True)
 
         wall_elapsed = time.monotonic() - stream_started
     report = summarize(costs)
     report["wall_elapsed_s"] = round(wall_elapsed, 6)
+    report["qa_correct"] = qa_rewards.count(1) if judge else None
+    report["execution_successes"] = rewards.count(1)
     (run / "cost.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"Cost: {run / 'cost.json'}")
     total = report["total"]
@@ -187,6 +254,7 @@ def main():
     parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument("--judge", action="store_true", help="Grade each QA before the next event")
     parser.add_argument("--tokenizer", type=Path, help="Local tokenizer.json for memory payloads")
+    parser.add_argument("--resume-dir", type=Path, help="Fixed directory for a resumable B0 run")
     args = parser.parse_args()
     run_stream(
         args.manifest,
@@ -199,6 +267,7 @@ def main():
         timeout=args.timeout,
         judge=args.judge,
         tokenizer=args.tokenizer,
+        resume_dir=args.resume_dir,
     )
 
 
