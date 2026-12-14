@@ -118,6 +118,67 @@ The CLI allows 21 turns for ALFWorld and WebShop, 16 for the other tasks, and 60
 
 Read both `status` and `reward`. A completed submission can earn 0. A task limit, invalid action or failed agent validation is recorded as a model outcome. Infrastructure errors and a CLI exit with an unfinished episode raise an exception.
 
+## Run an online mixed stream
+
+On DSW, with the five workers, Python environment, local Qwen gateway on port
+18080 and judge setup ready, run this from the repository root.
+
+```bash
+bash scripts/check_stream.sh --judge
+```
+
+This runs the first two LoCoMo-6 QA and DB pairs for seed 1. It stores the
+plan and run under `/mnt/data/AgentMemoryBench/outputs/check-stream`.
+Omit `--judge` for local inference only. Adding it sends QA grading requests
+to SiliconFlow after the stream finishes. A wrong answer is a task outcome.
+The smoke run checks the integration and does not enter the paper results.
+
+### Freeze a schedule
+
+Run `bash scripts/setup_judge.sh` once to install the pinned LoCoMo-Refined
+public files and scorer. The planner queries the controller for available
+sample IDs without starting an episode. Use the same manifest across methods.
+
+```bash
+python -m agentmemorybench.scenarios.mixed_stream --task db --history 6 --seed 1
+python -m agentmemorybench.scenarios.mixed_stream --task ms-all --seed 1
+```
+
+- Choose `db`, `os`, `kg`, `alfworld`, `webshop` or `balanced-5` for the
+  controlled comparison on histories 6 and 2. The balanced condition keeps
+  a chosen domain's sample at its corresponding single-domain slot.
+- Use `ms-all` without `--history` for ten independent streams. Each history
+  gets one execution slot per QA, split as evenly as possible across five
+  domains. Seeded rotation allocates remainders. Each domain cycles through
+  shuffled IDs across users, with no repeats within one user.
+- All 272 sessions retain dated dialogue text only. The text filter excludes
+  521 multimodal questions and another six with missing or unresolved evidence.
+  Each of the 855 remaining QA appears in the session of its last cited turn.
+  The seed shuffles QA within that session and chooses the order inside each
+  QA and execution pair. Use `--pairs 2` for a two-pair prefix.
+
+### Replay a plan
+
+Set the Claude Code gateway variables as above, then run one history at a time.
+
+```bash
+python -m agentmemorybench.runner \
+    --manifest outputs/plans/db/seed-1/locomo-6/manifest.json \
+    --model Qwen/Qwen3.8-27B --memory none --judge
+```
+
+Each session is a learning event. Each scored target opens a fresh Claude Code
+workspace. QA uses one model turn with no tools. Execution uses the worker's MCP
+tools. The `none` baseline discards all learning events and sees only the current
+request and its own tool feedback. The `recent` diagnostic recalls the latest
+session and latest execution in chronological order. It stores the execution
+request, agent actions and visible tool outputs. QA never writes memory.
+
+The plan keeps references in a separate `questions.jsonl`. Each run records
+`manifest.json`, `events.jsonl` with memory source positions and QA usage,
+`predictions.jsonl`, and execution traces under `traces/`. If grading fails,
+use the plan's questions and the run's predictions to score again independently.
+
 ## Score LoCoMo predictions
 
 Run from the repository root with the project virtual environment active.

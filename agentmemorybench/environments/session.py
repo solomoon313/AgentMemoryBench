@@ -8,6 +8,18 @@ if TYPE_CHECKING:
     from .controller import Controller
 
 
+def tool_observations(turn: dict) -> list[dict]:
+    """Return only the current call's messages that MCP exposes to the agent."""
+    if turn["response"]["finish"]:
+        return []
+    call_id = turn["action"]["tool_calls"][0]["id"]
+    return [
+        m
+        for m in turn["response"]["messages"]
+        if m["role"] == "tool" and m.get("tool_call_id") == call_id
+    ]
+
+
 @dataclass(frozen=True)
 class Step:
     messages: list[dict]

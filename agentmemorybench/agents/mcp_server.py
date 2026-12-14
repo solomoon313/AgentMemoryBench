@@ -14,6 +14,7 @@ from mcp.types import TextContent, Tool
 from starlette.responses import Response
 
 from ..environments import Session
+from ..environments.session import tool_observations
 
 
 @contextmanager
@@ -35,11 +36,9 @@ def serve_tools(session: Session) -> Iterator[str]:
         if step.finish:
             # The terminal payload may include the label and reference SQL.
             return [TextContent(type="text", text="Episode finished. Stop calling tools.")]
-        call_id = session.turns[-1]["action"]["tool_calls"][0]["id"]
         return [
             TextContent(type="text", text=m["content"])
-            for m in step.messages
-            if m.get("role") == "tool" and m.get("tool_call_id") == call_id
+            for m in tool_observations(session.turns[-1])
         ]
 
     manager = StreamableHTTPSessionManager(server, stateless=True, json_response=True)
