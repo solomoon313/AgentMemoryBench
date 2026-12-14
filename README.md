@@ -118,6 +118,40 @@ The CLI allows 21 turns for ALFWorld and WebShop, 16 for the other tasks, and 60
 
 Read both `status` and `reward`. A completed submission can earn 0. A task limit, invalid action or failed agent validation is recorded as a model outcome. Infrastructure errors and a CLI exit with an unfinished episode raise an exception.
 
+## Score LoCoMo predictions
+
+Run from the repository root with the project virtual environment active.
+
+```bash
+bash scripts/setup_judge.sh
+python -m scripts.check_judge
+```
+
+The setup script installs the unmodified [LoCoMo-Refined scorer at 8870911](https://github.com/mem-eval-suite/LoCoMo_refined/tree/887091190789e8d6760e70b9edd696539923dc4f)
+under `.venv/locomo-refined` with its own license and notice. The check uses two
+synthetic answers and expects a 1 for a paraphrase and a 0 for a wrong answer.
+Both commands for scoring read `SILICONFLOW_API_KEY` or prompt without echo.
+Requests to SiliconFlow's `Qwen/Qwen3-14B` may incur charges.
+
+```bash
+python -m agentmemorybench.evaluation.locomo \
+    --questions questions.jsonl --predictions predictions.jsonl \
+    --output outputs/scored.jsonl
+```
+
+Use matching `qa_id` values. The questions file contains `question` and `answer`
+and the predictions file contains `predicted_answer`. Supply just the questions
+in the evaluated stream. Missing predictions count as empty answers.
+
+The wrapper sets only the model ID, API endpoint and credential for the upstream
+`evaluate.py`. It keeps the default `refined` prompt, concurrency of four questions,
+temperature zero, thinking disabled with the upstream compatibility fallback,
+normalization, retries and scoring rules. Exact matches and empty answers are
+handled locally. Other requests contain the question, one reference and the
+normalized prediction. Only evaluate text approved for the provider.
+Use `llm_score` for QA accuracy. The scorer breaks ties across references using
+F1 then BLEU and retains both scores. Keep references and scores out of agent memory.
+
 ## Use the client
 
 ```python
