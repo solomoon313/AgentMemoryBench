@@ -1,15 +1,16 @@
-"""Replay one frozen mixed stream, with an optional separate LoCoMo grading pass."""
+"""Run a frozen mixed stream with synchronous per-question LoCoMo grading."""
 
 import argparse
 import json
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from .agents.claude_code import check_result, run_claude, run_episode
 from .environments import Controller
 from .environments.controller import DEFAULT_URL
 from .environments.session import tool_observations
-from .evaluation.locomo import score
+from .evaluation.locomo import online_judge
 from .memories.recent import Recent
 
 
@@ -37,13 +38,18 @@ def run_stream(
     print(f"Run: {run}", flush=True)
     config = dict(model=model, effort=effort, executable=executable, timeout=timeout)
     (run / "manifest.json").write_text(
-        json.dumps({**plan, **config, "memory": memory}, ensure_ascii=False, indent=2),
+        json.dumps(
+            {**plan, **config, "memory": memory, "judge": judge}, ensure_ascii=False, indent=2
+        ),
         encoding="utf-8",
     )
     buffer = Recent() if memory == "recent" else None
     predictions = run / "predictions.jsonl"
     rewards = []
+    qa_rewards = []
     with (
+        online_judge(manifest.with_name("questions.jsonl")) if judge else nullcontext() as grade,
+        (run / "scored.jsonl").open("w", encoding="utf-8") if judge else nullcontext() as scored,
         (run / "events.jsonl").open("w", encoding="utf-8") as log,
         predictions.open("w", encoding="utf-8") as answers,
     ):
@@ -64,8 +70,19 @@ def run_stream(
                 check_result(result)
                 prediction = dict(qa_id=event["qa_id"], predicted_answer=result["result"])
                 print(json.dumps(prediction, ensure_ascii=False), file=answers, flush=True)
-                record.update(qa_id=event["qa_id"], cli=result, written=False)
-                print(f"QA {event['qa_id']} answered", flush=True)
+                record.update(qa_id=event["qa_id"], cli=result)
+                if grade:
+                    grading_started = time.monotonic()
+                    row = grade(prediction)
+                    record["judge_elapsed_s"] = round(time.monotonic() - grading_started, 3)
+                    record["reward"] = row["llm_score"]
+                    qa_rewards.append(record["reward"])
+                    print(json.dumps(row, ensure_ascii=False), file=scored, flush=True)
+                    print(f"QA {event['qa_id']} | reward={record['reward']:g}", flush=True)
+                else:
+                    print(f"QA {event['qa_id']} | ungraded", flush=True)
+                # Online QA is read-only. Repair can derive feedback from the true reward here.
+                record["written"] = False
             elif kind == "execution":
                 path = run_episode(
                     controller,
@@ -99,13 +116,7 @@ def run_stream(
 
     print(f"Execution successes: {rewards.count(1)}/{len(rewards)}")
     if judge:
-        scored = run / "scored.jsonl"
-        score(manifest.with_name("questions.jsonl"), predictions, scored)
-        scores = [
-            json.loads(line)["llm_score"]
-            for line in scored.read_text(encoding="utf-8").splitlines()
-        ]
-        print(f"LoCoMo correct: {scores.count(1)}/{len(scores)}")
+        print(f"LoCoMo correct: {qa_rewards.count(1)}/{len(qa_rewards)}")
     return run
 
 
@@ -119,7 +130,7 @@ def main():
     parser.add_argument("--effort", default="medium")
     parser.add_argument("--claude", default="claude")
     parser.add_argument("--timeout", type=float, default=600)
-    parser.add_argument("--judge", action="store_true", help="Send QA for SiliconFlow grading")
+    parser.add_argument("--judge", action="store_true", help="Grade each QA before the next event")
     args = parser.parse_args()
     run_stream(
         args.manifest,

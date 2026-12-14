@@ -2,6 +2,7 @@ import json
 import subprocess
 import sys
 from collections import Counter
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import pytest
@@ -141,6 +142,11 @@ def test_stream_boundaries(tmp_path, monkeypatch, memory):
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(event))
 
     def execute(controller, index, directory, **kwargs):
+        # The first QA must already have a durable score before we enter DB.
+        first = json.loads((directory.parent / "scored.jsonl").read_text())
+        assert first["qa_id"] == "one" and first["llm_score"] == 0
+        previous = (directory.parent / "events.jsonl").read_text().splitlines()
+        assert json.loads(previous[-1])["reward"] == 0
         inputs.append(kwargs["memory"])
         directory.mkdir()
         path = directory / "db.json"
@@ -181,12 +187,19 @@ def test_stream_boundaries(tmp_path, monkeypatch, memory):
         )
         return path
 
-    def grade(questions, predictions, output):
+    @contextmanager
+    def judge(questions):
         assert questions == tmp_path / "questions.jsonl"
-        assert len(inputs) == 4 and len(predictions.read_text().splitlines()) == 3
-        output.write_text('{"llm_score":1}\n' * 3)
+        assert not inputs
 
-    monkeypatch.setattr(runner, "score", grade)
+        def grade(prediction):
+            qa_id = prediction["qa_id"]
+            assert len(inputs) == {"one": 1, "two": 3, "three": 4}[qa_id]
+            return dict(qa_id=qa_id, llm_score=int(qa_id != "one"), answer="secret-grade")
+
+        yield grade
+
+    monkeypatch.setattr(runner, "online_judge", judge)
     monkeypatch.setattr(subprocess, "run", cli)
     monkeypatch.setattr(runner, "run_episode", execute)
     run = runner.run_stream(manifest, tmp_path, None, model="local", memory=memory, judge=True)
@@ -195,6 +208,8 @@ def test_stream_boundaries(tmp_path, monkeypatch, memory):
     assert all("private-prediction" not in x and "secret-grade" not in x for x in inputs)
     assert all("future-dialogue" not in x for x in inputs[:3])
     records = [json.loads(line) for line in (run / "events.jsonl").read_text().splitlines()]
+    assert [row["reward"] for row in records if row["kind"] == "qa"] == [0, 1, 1]
+    assert all(not row["written"] for row in records if row["kind"] == "qa")
     if memory == "recent":
         assert "visible-row" in inputs[2] and "unrelated-row" not in inputs[2]
         assert "first-dialogue" in inputs[1] and "db-query" in inputs[2]
@@ -204,3 +219,33 @@ def test_stream_boundaries(tmp_path, monkeypatch, memory):
         assert inputs == ["first-question", "", "second-question", "third-question"]
         assert not any(r["written"] for r in records)
     assert len((run / "predictions.jsonl").read_text().splitlines()) == 3
+
+
+@pytest.mark.parametrize("judge", [True, False])
+def test_grading_failure_stops_stream_and_ungraded_mode_skips_judge(tmp_path, monkeypatch, judge):
+    manifest = tmp_path / "manifest.json"
+    events = [dict(kind="qa", qa_id=q, question=q) for q in ("one", "two")]
+    manifest.write_text(json.dumps(dict(task="db", seed=1, history=0, events=events)))
+    calls = []
+
+    def answer(session, *, question, **kwargs):
+        calls.append(question)
+        return dict(result="candidate", is_error=False, exit_code=0)
+
+    def grade(prediction):
+        raise RuntimeError("judge unavailable")
+
+    monkeypatch.setattr(runner, "run_claude", answer)
+    monkeypatch.setattr(runner, "online_judge", lambda _: nullcontext(grade))
+    if judge:
+        with pytest.raises(RuntimeError, match="judge unavailable"):
+            runner.run_stream(manifest, tmp_path, None, model="local", memory="none", judge=True)
+        assert calls == ["one"]
+        run = next(tmp_path.rglob("predictions.jsonl")).parent
+        assert json.loads((run / "predictions.jsonl").read_text())["qa_id"] == "one"
+        assert not (run / "scored.jsonl").read_text()
+    else:
+        run = runner.run_stream(manifest, tmp_path, None, model="local", memory="none")
+        assert calls == ["one", "two"]
+        assert not (run / "scored.jsonl").exists()
+        assert "reward" not in (run / "events.jsonl").read_text()

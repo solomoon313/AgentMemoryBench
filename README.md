@@ -129,8 +129,10 @@ bash scripts/check_stream.sh --judge
 
 This runs the first two LoCoMo-6 QA and DB pairs for seed 1. It stores the
 plan and run under `/mnt/data/AgentMemoryBench/outputs/check-stream`.
-Omit `--judge` for local inference only. Adding it sends QA grading requests
-to SiliconFlow after the stream finishes. A wrong answer is a task outcome.
+With `--judge`, the runner reads `SILICONFLOW_API_KEY` once before the first
+event or prompts for it without echo. It grades each QA immediately after the
+agent answers and waits for the score before running the next event. Omit
+`--judge` for local inference only. Ungraded QA have no reward.
 The smoke run checks the integration and does not enter the paper results.
 
 ### Freeze a schedule
@@ -176,8 +178,14 @@ request, agent actions and visible tool outputs. QA never writes memory.
 
 The plan keeps references in a separate `questions.jsonl`. Each run records
 `manifest.json`, `events.jsonl` with memory source positions and QA usage,
-`predictions.jsonl`, and execution traces under `traces/`. If grading fails,
-use the plan's questions and the run's predictions to score again independently.
+`predictions.jsonl`, and execution traces under `traces/`. Each prediction is
+saved before grading. The runner appends each graded row to `scored.jsonl`
+and records its true `llm_score` as the event's `reward`. QA `elapsed_s`
+includes grading time, also reported separately as `judge_elapsed_s`.
+The reward is available before the memory write decision. Ordinary online QA
+remains read-only. A judge exception stops the stream and leaves completed
+scores and the pending prediction on disk. When rescoring an interrupted run,
+limit the questions file to answered IDs to avoid grading future questions as empty.
 
 ## Score LoCoMo predictions
 
@@ -204,8 +212,9 @@ Use matching `qa_id` values. The questions file contains `question` and `answer`
 and the predictions file contains `predicted_answer`. Supply just the questions
 in the evaluated stream. Missing predictions count as empty answers.
 
-The wrapper sets only the model ID, API endpoint and credential for the upstream
-`evaluate.py`. It keeps the default `refined` prompt, concurrency of four questions,
+The file command uses the upstream CLI with its default concurrency of four
+questions. The online runner calls the same pinned record scorer one QA at a
+time and reuses the judge client. Both keep the default `refined` prompt,
 temperature zero, thinking disabled with the upstream compatibility fallback,
 normalization, retries and scoring rules. Exact matches and empty answers are
 handled locally. Other requests contain the question, one reference and the

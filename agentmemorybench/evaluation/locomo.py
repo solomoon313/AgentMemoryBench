@@ -1,9 +1,12 @@
-"""Score a LoCoMo prediction file using the unmodified LoCoMo-Refined CLI."""
+"""Score LoCoMo online or from a prediction file with the pinned upstream evaluator."""
 
 import argparse
+import asyncio
+import json
 import os
 import subprocess
 import sys
+from contextlib import closing, contextmanager
 from getpass import getpass
 from pathlib import Path
 
@@ -12,13 +15,65 @@ BASE_URL = "https://api.siliconflow.cn/v1"
 MODEL = "Qwen/Qwen3-14B"
 
 
-def score(questions: Path, predictions: Path, output: Path) -> None:
+def _api_key() -> str:
     if not (SRC / "evaluate.py").is_file():
         raise SystemExit("Run bash scripts/setup_judge.sh first.")
     key = os.getenv("SILICONFLOW_API_KEY") or getpass("SiliconFlow API key (hidden): ")
     if not key.strip():
         raise SystemExit("SILICONFLOW_API_KEY is required.")
+    return key.strip()
 
+
+@contextmanager
+def online_judge(questions: Path):
+    """Reuse one judge client and event loop across the stream's synchronous decisions."""
+    key = _api_key()
+    with questions.open(encoding="utf-8") as file:
+        references = {row["qa_id"]: row for row in map(json.loads, file)}
+
+    # The pinned upstream scripts import siblings by their bare module names.
+    sys.path.insert(0, str(SRC))
+    try:
+        import evaluate
+
+        name = evaluate.DEFAULT_LLM_JUDGE
+        runtime = evaluate._configure_llm_runtime(
+            llm_judge=name,
+            evaluator_model=MODEL,
+            evaluator_base_url=BASE_URL,
+            evaluator_api_key=key,
+        )
+    finally:
+        sys.path.pop(0)
+
+    with closing(asyncio.new_event_loop()) as loop:
+
+        def grade(prediction: dict) -> dict:
+            qa_id = prediction["qa_id"]
+            # Use the same record construction and scoring as evaluate_public_predictions.
+            (record,) = evaluate._merge_question_predictions(
+                question_records=[references[qa_id]],
+                predictions_by_id={qa_id: prediction},
+                llm_judge=name,
+                strict=True,
+            )
+            return loop.run_until_complete(
+                evaluate._evaluate_public_record(
+                    record=record,
+                    enabled_metrics=set(evaluate.DEFAULT_PUBLIC_METRICS),
+                    judge_fn=None,
+                    llm_judge=name,
+                    llm_runtime=runtime,
+                )
+            )
+
+        try:
+            yield grade
+        finally:
+            loop.run_until_complete(runtime.shutdown(name))
+
+
+def score(questions: Path, predictions: Path, output: Path) -> None:
     subprocess.run(
         [
             sys.executable,
@@ -34,7 +89,7 @@ def score(questions: Path, predictions: Path, output: Path) -> None:
             **os.environ,
             "EVALUATOR_MODEL": MODEL,
             "EVALUATOR_API_BASE": BASE_URL,
-            "EVALUATOR_API_KEY": key.strip(),
+            "EVALUATOR_API_KEY": _api_key(),
         },
         check=True,
     )

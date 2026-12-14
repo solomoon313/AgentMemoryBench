@@ -45,11 +45,24 @@ def test_refined_evaluator(api, tmp_path, monkeypatch, label, expected):
     golds = set()
     for method, path, _, body in requests:
         assert (method, path) == ("POST", "/api/chat/completions")
-        (message,) = body.pop("messages")
+        (prompt_message,) = body.pop("messages")
         assert body == {"model": "Qwen/Qwen3-14B", "temperature": 0, "enable_thinking": False}
-        assert message["role"] == "user"
-        prompt = message["content"]
+        assert prompt_message["role"] == "user"
+        prompt = prompt_message["content"]
         assert "Do NOT convert relative" in prompt
         assert "Generated answer: Blue skies" in prompt
         golds.add(prompt.split("Gold answer: ")[1].splitlines()[0])
     assert golds == {"Blue", "Azure"}
+
+    # Replay the same three predictions online, with one hidden key prompt for the stream.
+    requests.clear()
+    replies.extend([(200, {"choices": [{"index": 0, "message": message}]}, None)] * 2)
+    monkeypatch.delenv("SILICONFLOW_API_KEY")
+    prompts = []
+    monkeypatch.setattr(locomo, "getpass", lambda prompt: prompts.append(prompt) or "test-only")
+    questions.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    with locomo.online_judge(questions) as grade:
+        assert len(prompts) == 1
+        online = [grade(item) for item in json.loads(predictions.read_text())]
+    assert online == results
+    assert len(prompts) == 1 and len(requests) == 2
