@@ -189,6 +189,47 @@ A judge exception stops the stream and leaves completed
 scores and the pending prediction on disk. When rescoring an interrupted run,
 limit the questions file to answered IDs to avoid grading future questions as empty.
 
+### Measure time and token use
+
+Each completed event in `events.jsonl` has a `cost` object. After the stream
+finishes, `cost.json` contains totals, per-target costs and a count, total and
+mean for each event kind. The per-target denominator is QA plus execution
+events, including ungraded targets. Session learning contributes to the
+numerator. Use `by_kind.execution.mean.action_count` for mean execution steps.
+
+- `wall_elapsed_s` covers the event loop including logging, after setup and the
+  key prompt. Per-event `elapsed_s` includes grading. Use `elapsed_excl_judge_s`
+  to remove it. `agent_elapsed_s` measures the CLI process including its tool
+  calls. Search and update timings measure the memory hooks separately.
+- `agent_tokens` adds regular input, cache reads, cache creation and output
+  from Claude Code's `usage`. Only when that summary is absent do we sum
+  `modelUsage`. `inference_tokens` adds the memory LLM input and output to
+  `agent_tokens`. These are token counts without price or cache discounts.
+- Embedding tokens and online judge usage are separate. `judge_calls` counts
+  returned completions, including multiple references. Exact matches can
+  require zero completions. Offline rescoring leaves stream accounting unchanged.
+- `search_calls` and `update_calls` count fixed-access hooks. B0 runs both hooks
+  and reports zero writes. Memory methods receive a fresh `usage` keyword
+  argument per hook. Call `usage.add_llm(input_tokens, output_tokens)` and
+  `usage.add_embedding(tokens)` for each model response. Set
+  `usage.actual_writes` during update if the store reports that count.
+- Zero means no use. Missing measurements are `null`, including any aggregate
+  that depends on a missing value. Pass `None` for unreported token counts.
+  For opaque services, mark their unobservable counters as `None` explicitly.
+
+For nonempty memory, install `python -m pip install -e '.[tokens]'` and pass
+`--tokenizer /path/to/tokenizer.json` from the agent model. `injected_tokens`
+counts the joined memory text once, excluding the prompt wrapper. It is
+already included in agent input. Without a tokenizer, nonempty payloads have
+unknown length. Empty payloads always count as zero, so B0 needs no tokenizer.
+
+Compare completed runs with the same schedule, model, effort, timeout and judge
+settings. Positive differences indicate higher usage than B0.
+
+```bash
+python -m agentmemorybench.evaluation.efficiency "$RUN" --baseline "$B0_RUN"
+```
+
 ## Score LoCoMo predictions
 
 Run from the repository root with the project virtual environment active.

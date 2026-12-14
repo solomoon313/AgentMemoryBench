@@ -163,7 +163,7 @@ def test_stream_boundaries(tmp_path, monkeypatch):
         action = {"role": "assistant", "content": "42"}
         terminal = {"finish": True, "messages": [{"role": "tool", "content": "secret-grade"}]}
         turns = [{"action": action, "response": terminal}]
-        path.write_text(json.dumps({"initial": initial, "turns": turns, "reward": 1}))
+        path.write_text(json.dumps({"initial": initial, "turns": turns, "reward": 1, "cli": {}}))
         return path
 
     @contextmanager
@@ -171,7 +171,7 @@ def test_stream_boundaries(tmp_path, monkeypatch):
         assert questions == tmp_path / "questions.jsonl"
         assert not inputs
 
-        def grade(prediction):
+        def grade(prediction, *, usage):
             qa_id = prediction["qa_id"]
             assert len(inputs) == {"one": 1, "two": 3, "three": 4}[qa_id]
             return dict(qa_id=qa_id, llm_score=int(qa_id != "one"), answer="secret-grade")
@@ -196,6 +196,19 @@ def test_stream_boundaries(tmp_path, monkeypatch):
     assert [row["reward"] for row in records if row["kind"] == "qa"] == [0, 1, 1]
     assert [row["kind"] for row in records] == [event["kind"] for event in events]
     assert all(row["read_positions"] == [] and not row["written"] for row in records)
+    report = json.loads((run / "cost.json").read_text())
+    totals = report["total"]
+    assert (report["events"], report["targets"]) == (6, 4)
+    assert (totals["search_calls"], totals["update_calls"], totals["actual_writes"]) == (4, 6, 0)
+    assert (
+        totals["memory_llm_tokens"] == totals["injected_tokens"] == totals["embedding_tokens"] == 0
+    )
+    assert totals["agent_tokens"] is None  # The fake CLI omits usage.
+    assert report["by_kind"]["execution"]["total"]["action_count"] == 1
+    assert report["by_kind"]["qa"]["total"]["agent_elapsed_s"] > 0
+    assert totals["elapsed_excl_judge_s"] == pytest.approx(
+        totals["elapsed_s"] - totals["judge_elapsed_s"]
+    )
     assert len((run / "predictions.jsonl").read_text().splitlines()) == 3
 
 
@@ -212,7 +225,7 @@ def test_grading_failure_stops_stream_and_ungraded_mode_skips_judge(tmp_path, mo
         calls.append(question)
         return dict(result="candidate", is_error=False, exit_code=0)
 
-    def grade(prediction):
+    def grade(prediction, *, usage):
         raise RuntimeError("judge unavailable")
 
     monkeypatch.setattr(runner, "run_claude", answer)
@@ -223,6 +236,7 @@ def test_grading_failure_stops_stream_and_ungraded_mode_skips_judge(tmp_path, mo
         assert calls == ["one"]
         bank.update.assert_not_called()
         run = next(tmp_path.rglob("predictions.jsonl")).parent
+        assert not (run / "cost.json").exists()
         assert json.loads((run / "predictions.jsonl").read_text())["qa_id"] == "one"
         assert not (run / "scored.jsonl").read_text()
     else:

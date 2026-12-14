@@ -35,6 +35,7 @@ def online_judge(questions: Path):
     sys.path.insert(0, str(SRC))
     try:
         import evaluate
+        from llm_judge import _get_judge
 
         name = evaluate.DEFAULT_LLM_JUDGE
         runtime = evaluate._configure_llm_runtime(
@@ -43,12 +44,25 @@ def online_judge(questions: Path):
             evaluator_base_url=BASE_URL,
             evaluator_api_key=key,
         )
+        judge = _get_judge(name)
     finally:
         sys.path.pop(0)
 
+    # The pinned judge returns only a label. Observe completions before it drops
+    # their usage, including all candidates and any repeated model responses.
+    completions = []
+    create = judge._create_completion
+
+    async def counted(request):
+        response = await create(request)
+        completions.append(response.usage)
+        return response
+
+    judge._create_completion = counted
     with closing(asyncio.new_event_loop()) as loop:
 
-        def grade(prediction: dict) -> dict:
+        def grade(prediction: dict, *, usage: dict | None = None) -> dict:
+            completions.clear()
             qa_id = prediction["qa_id"]
             # Use the same record construction and scoring as evaluate_public_predictions.
             (record,) = evaluate._merge_question_predictions(
@@ -57,7 +71,7 @@ def online_judge(questions: Path):
                 llm_judge=name,
                 strict=True,
             )
-            return loop.run_until_complete(
+            row = loop.run_until_complete(
                 evaluate._evaluate_public_record(
                     record=record,
                     enabled_metrics=set(evaluate.DEFAULT_PUBLIC_METRICS),
@@ -66,10 +80,17 @@ def online_judge(questions: Path):
                     llm_runtime=runtime,
                 )
             )
+            if usage is not None:
+                usage["judge_calls"] = len(completions)
+                for field, key in (("prompt_tokens", "input"), ("completion_tokens", "output")):
+                    values = [getattr(c, field, None) for c in completions]
+                    usage[f"judge_{key}_tokens"] = None if None in values else sum(values)
+            return row
 
         try:
             yield grade
         finally:
+            judge._create_completion = create
             loop.run_until_complete(runtime.shutdown(name))
 
 

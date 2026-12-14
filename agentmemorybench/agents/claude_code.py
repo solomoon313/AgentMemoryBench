@@ -75,6 +75,7 @@ def run_claude(
             ENABLE_TOOL_SEARCH="false",
         )
         # Pass the task on stdin. The CLI owns all model turns in this episode.
+        started = time.monotonic()
         result = subprocess.run(
             [
                 executable,
@@ -109,7 +110,10 @@ def run_claude(
             encoding="utf-8",
             timeout=timeout,
         )
-        summary = {"exit_code": result.returncode}
+        summary = {
+            "exit_code": result.returncode,
+            "agent_elapsed_s": round(time.monotonic() - started, 6),
+        }
         for line in result.stdout.splitlines():
             event = json.loads(line)
             if event["type"] == "system" and event.get("subtype") == "init":

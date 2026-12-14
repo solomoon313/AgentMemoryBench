@@ -56,13 +56,29 @@ def test_refined_evaluator(api, tmp_path, monkeypatch, label, expected):
 
     # Replay the same three predictions online, with one hidden key prompt for the stream.
     requests.clear()
-    replies.extend([(200, {"choices": [{"index": 0, "message": message}]}, None)] * 2)
+    for tokens in (11, 17):
+        response = {"choices": [{"index": 0, "message": message}]}
+        if expected or tokens == 11:
+            response["usage"] = dict(
+                prompt_tokens=tokens, completion_tokens=3, total_tokens=tokens + 3
+            )
+        replies.append((200, response, None))
     monkeypatch.delenv("SILICONFLOW_API_KEY")
     prompts = []
     monkeypatch.setattr(locomo, "getpass", lambda prompt: prompts.append(prompt) or "test-only")
     questions.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
     with locomo.online_judge(questions) as grade:
         assert len(prompts) == 1
-        online = [grade(item) for item in json.loads(predictions.read_text())]
+        usage = [{}, {}, {}]
+        online = [
+            grade(item, usage=counter)
+            for item, counter in zip(json.loads(predictions.read_text()), usage)
+        ]
     assert online == results
+    assert usage[:2] == [dict(judge_calls=0, judge_input_tokens=0, judge_output_tokens=0)] * 2
+    assert usage[2] == dict(
+        judge_calls=2,
+        judge_input_tokens=28 if expected else None,
+        judge_output_tokens=6 if expected else None,
+    )
     assert len(prompts) == 1 and len(requests) == 2
