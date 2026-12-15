@@ -27,6 +27,10 @@ MEMORIES = ("none", *RETRIEVERS)
 DEFAULT_BUDGET = 16384
 
 
+class StreamPaused(Exception):
+    """Another stream requested a batch stop at the next safe boundary."""
+
+
 def pack_memory(items: list[MemoryItem], encoder, budget: int, record: dict) -> str:
     """Keep the longest ranked prefix of whole items. Only item one may be split."""
     texts = [item.content for item in items]
@@ -90,7 +94,7 @@ def run_stream(
     resume_dir: Path | None = None,
     retries: int = 0,
     progress: Callable[[int, int, str], None] | None = None,
-    judge_pause=None,
+    global_pause=None,
 ) -> Path:
     if memory not in MEMORIES:
         raise ValueError(f"Unknown memory method {memory!r}. Available: {MEMORIES}")
@@ -163,22 +167,26 @@ def run_stream(
     if progress:
         progress(len(completed), total_events, "Ready")
 
-    def stage(label, operation, *args, **kwargs):
+    def stage(label, operation, *args, finish_current=False, **kwargs):
         if progress:
             progress(position, total_events, label)
         for attempt in range(retries + 1):
-            if label == "QA judge" and judge_pause is not None and judge_pause.get("reason"):
-                raise JudgePaused(judge_pause["reason"])
+            if (
+                global_pause is not None
+                and global_pause.is_set()
+                and (attempt or not finish_current)
+            ):
+                raise StreamPaused
             try:
                 return operation(*args, **kwargs)
-            except JudgePaused as exc:
-                if judge_pause is not None:
-                    judge_pause.setdefault("reason", str(exc))
-                raise
-            except (ValueError, TypeError, KeyError, FileNotFoundError):
+            except (JudgePaused, ValueError, TypeError, KeyError, FileNotFoundError):
+                if global_pause is not None:
+                    global_pause.set()
                 raise
             except Exception as exc:
                 if attempt == retries:
+                    if global_pause is not None:
+                        global_pause.set()
                     raise
                 delay = min(2**attempt, 30)
                 message = f"{label} retry {attempt + 1}/{retries}"
@@ -187,7 +195,10 @@ def run_stream(
                 )
                 if progress:
                     progress(position, total_events, message)
-                time.sleep(delay)
+                if global_pause is None:
+                    time.sleep(delay)
+                elif global_pause.wait(delay):
+                    raise StreamPaused from exc
 
     predictions = run / "predictions.jsonl"
     rewards = []
@@ -221,8 +232,8 @@ def run_stream(
         for position, event in enumerate(plan["events"]):
             if position < len(completed):
                 continue
-            if judge_pause is not None and judge_pause.get("reason"):
-                raise JudgePaused(judge_pause["reason"])
+            if global_pause is not None and global_pause.is_set():
+                raise StreamPaused
             kind = event["kind"]
             task = event.get("task", "locomo")
             record = {"position": position, "kind": kind, "read_positions": []}
@@ -340,7 +351,7 @@ def run_stream(
                 rewards.append(record["reward"])
             observation = MemoryEvent(position, task, kind, messages, feedback=record.get("reward"))
             before = time.monotonic()
-            stage(f"{kind} write", bank.update, observation, usage=update)
+            stage(f"{kind} write", bank.update, observation, usage=update, finish_current=True)
             record["update_elapsed_s"] = round(time.monotonic() - before, 6)
             record["written"] = (
                 bool(update.actual_writes) if update.actual_writes is not None else None

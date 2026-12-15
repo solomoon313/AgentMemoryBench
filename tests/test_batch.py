@@ -121,23 +121,20 @@ def test_retry_pending_grading_and_rebuild_logs(tmp_path, monkeypatch):
         runner.run_stream(manifest, tmp_path, None, **args)
 
 
-def offline_worker(slug, memory, *, root, updates, judge_pause):
+def offline_worker(slug, memory, *, root, updates, global_pause):
     # Spawned processes exercise real checkpoints and progress messages without a model.
     def answer(session, *, question, **kwargs):
         if slug == "inflight":
-            judge_pause["answering"] = True
-            for _ in range(500):
-                if judge_pause.get("reason"):
-                    break
-                sleep(0.02)
-        if slug == "broken" and question == "second":
-            return dict(result="API Error: 503", is_error=True, exit_code=1)
+            (root / "answering").touch()
+            assert global_pause.wait(15)
         return dict(result="ok", is_error=False, exit_code=0)
 
     def grade(prediction, *, usage):
-        if slug == "empty":
+        if slug in ("empty", "broken"):
             for _ in range(500):
-                if judge_pause.get("answering"):
+                if (root / "answering").exists():
+                    if slug == "broken":
+                        raise RuntimeError("BadRequestError: Error code: 400")
                     raise runner.JudgePaused("Insufficient SiliconFlow judge balance")
                 sleep(0.02)
             raise AssertionError("Peer never started answering")
@@ -154,15 +151,15 @@ def offline_worker(slug, memory, *, root, updates, judge_pause):
             root=root,
             model="test",
             url="local",
-            retries=5,
+            retries=1,
             updates=updates,
-            judge_pause=judge_pause,
+            global_pause=global_pause,
         )
 
 
-@pytest.mark.parametrize("first", ["broken", "empty"])
-def test_parallel_failure_isolated_and_later_work_runs(tmp_path, capsys, first):
-    second = "inflight" if first == "empty" else "healthy"
+@pytest.mark.parametrize("first", ["broken", "empty", "normal"])
+def test_parallel_global_pause_and_queue(tmp_path, capsys, first):
+    second = "healthy" if first == "normal" else "inflight"
     jobs = [(slug, "none") for slug in (first, second, "queued")]
     for slug, _ in jobs:
         plan = tmp_path / "plans" / slug
@@ -174,23 +171,41 @@ def test_parallel_failure_isolated_and_later_work_runs(tmp_path, capsys, first):
         (plan / "questions.jsonl").write_text("")
     results = batch.run_parallel(partial(offline_worker, root=tmp_path), jobs, jobs=2, plain=True)
     output = capsys.readouterr().out
-    if first == "empty":
-        assert results == [("empty", False), ("inflight", False)]
-        assert "1 not started" in output and "retry" not in output
+    if first != "normal":
+        assert results == [(first, False), ("inflight", False)]
+        assert "0/3 complete, 2 paused, 1 not started" in output
+        assert "GLOBAL PAUSE" in output
+        if first == "empty":
+            assert "retry" not in output
+        else:
+            assert "400" in output and "retry 1/1" in output
         assert not (tmp_path / "runs/queued").exists()
-        for slug in ("empty", "inflight"):
+        for slug in (first, "inflight"):
             saved = tmp_path / "runs" / slug / "checkpoints"
             assert (saved / "000000.answer.json").exists()
             assert not list(saved.glob("*.done.json"))
         return
-    assert results == [("broken", False), ("healthy", True), ("queued", True)]
-    assert "retry 5/5" in output and "--resume broken" in output
+    assert results == [("normal", True), ("healthy", True), ("queued", True)]
     assert "reward=" not in output
-    interrupted = tmp_path / "runs/broken"
-    assert not (interrupted / "cost.json").exists()
-    assert len((interrupted / "events.jsonl").read_text().splitlines()) == 1
     for slug in ("healthy", "queued"):
         assert json.loads((tmp_path / "runs" / slug / "cost.json").read_text())["events"] == 3
+
+
+def test_pause_interrupts_retry_wait(tmp_path, monkeypatch):
+    plan = tmp_path / "manifest.json"
+    events = [dict(kind="qa", qa_id="a", question="first")]
+    plan.write_text(json.dumps(dict(task="db", seed=1, history=6, events=events)))
+    pause = Mock()
+    pause.is_set.return_value = False
+    pause.wait.return_value = True
+    answer = Mock(side_effect=RuntimeError("vLLM offline"))
+    monkeypatch.setattr(runner, "run_claude", answer)
+    with pytest.raises(runner.StreamPaused):
+        runner.run_stream(
+            plan, tmp_path, None, model="test", memory="none", retries=5, global_pause=pause
+        )
+    pause.wait.assert_called_once_with(1)
+    assert answer.call_count == 1
 
 
 def test_resume_selects_one_stream(tmp_path, monkeypatch):

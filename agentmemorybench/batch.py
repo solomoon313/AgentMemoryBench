@@ -17,7 +17,7 @@ from .environments.controller import DEFAULT_URL
 from .environments.locomo import PUBLIC, load_histories
 from .evaluation.locomo import MODEL, judge_api_key
 from .memories.retrieval import ENDPOINTS
-from .runner import DEFAULT_BUDGET, MEMORIES, run_stream
+from .runner import DEFAULT_BUDGET, MEMORIES, StreamPaused, run_stream
 from .scenarios.mixed_stream import DOMAINS, assignments, write_plan
 
 
@@ -67,7 +67,7 @@ def run_one(
     memory_tokens: int = DEFAULT_BUDGET,
     embedding_backend: str = "local",
     updates=None,
-    judge_pause=None,
+    global_pause=None,
 ) -> tuple[str, bool]:
     name = slug if memory == "none" else f"{memory}/{slug}"
     run = root / "runs" / name
@@ -79,9 +79,10 @@ def run_one(
         nonlocal current
         current = (done, total, phase)
         if updates is not None:
-            updates.put((name, *current, "running"))
+            updates.put((name, *current, "running", None))
 
     progress(*current)
+    failure = None
     with log_path.open("w", encoding="utf-8") as log, redirect_stdout(log), redirect_stderr(log):
         try:
             run_stream(
@@ -97,21 +98,27 @@ def run_one(
                 resume_dir=run,
                 retries=retries,
                 progress=progress,
-                judge_pause=judge_pause,
+                global_pause=global_pause,
             )
             status = "complete"
+        except StreamPaused:
+            status = "paused"
+            print(f"{current}: stopped at batch pause", flush=True)
         except Exception as exc:
+            if global_pause is not None:
+                global_pause.set()
             status = "paused"
             detail = str(exc)
             if key := os.getenv("SILICONFLOW_API_KEY"):
                 detail = detail.replace(key, "[redacted]")
             print(f"{current}: {type(exc).__name__}: {detail}", flush=True)
+            failure = f"{type(exc).__name__}: {detail[:350]}"
     if updates is not None:
-        updates.put((name, *current, status))
+        updates.put((name, *current, status, failure))
     return name, status == "complete"
 
 
-def run_parallel(worker, pending, jobs, plain):
+def run_parallel(worker, pending, jobs, plain, completed=0):
     """Only the parent writes to the terminal. Reuse a row when a slot opens."""
     from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
     from rich.table import Column
@@ -121,9 +128,9 @@ def run_parallel(worker, pending, jobs, plain):
     with ctx.Manager() as manager, ctx.Pool(count) as pool:
         updates = manager.Queue()
 
-        judge_pause = manager.dict()
-        worker = partial(worker, updates=updates, judge_pause=judge_pause)
-        # Submit only occupied slots so a judge outage leaves queued streams untouched.
+        global_pause = manager.Event()
+        worker = partial(worker, updates=updates, global_pause=global_pause)
+        # Submit only occupied slots so a global pause leaves queued streams untouched.
         results = [
             pool.apply_async(worker, job, error_callback=updates.put) for job in pending[:count]
         ]
@@ -140,16 +147,25 @@ def run_parallel(worker, pending, jobs, plain):
             redirect_stderr=False,
         )
         with display:
-            overall = display.add_task("AgentMemoryBench", total=len(pending), phase="streams")
+            total_runs = completed + len(pending)
+            overall = display.add_task(
+                "AgentMemoryBench", total=total_runs, completed=completed, phase="streams"
+            )
             free = [display.add_task("Idle", total=1, phase="", start=False) for _ in range(count)]
             active = {}
             paused = 0
             finished = 0
+            reason = None
             while finished < len(results):
                 update = updates.get()
                 if isinstance(update, BaseException):
                     raise update
-                name, done, total, phase, status = update
+                name, done, total, phase, status, failure = update
+                if failure and reason is None:
+                    reason = f"{name} | {phase} | saved {done}/{total} | {failure}"
+                    display.console.print(
+                        f"GLOBAL PAUSE | {reason}", style="bold red", markup=False
+                    )
                 if name not in active:
                     active[name] = free.pop(0)
                     display.reset(active[name], description=name, total=max(1, total), phase=phase)
@@ -159,9 +175,10 @@ def run_parallel(worker, pending, jobs, plain):
                     finished += 1
                     free.append(active.pop(name))
                     paused += status == "paused"
-                    display.update(overall, advance=1, phase=f"{paused} paused")
+                    completed += status == "complete"
+                    display.update(overall, completed=completed, phase=f"{paused} paused")
                     display.update(slot, phase=status, visible=status == "complete")
-                    if len(results) < len(pending) and not judge_pause.get("reason"):
+                    if len(results) < len(pending) and not global_pause.is_set():
                         results.append(
                             pool.apply_async(
                                 worker, pending[len(results)], error_callback=updates.put
@@ -177,11 +194,10 @@ def run_parallel(worker, pending, jobs, plain):
                         f"{name}  {done}/{total}  {phase if status == 'running' else status}",
                         flush=True,
                     )
-        if reason := judge_pause.get("reason"):
+        if global_pause.is_set():
             print(
-                f"Judge paused | {reason} | {paused} paused, {len(pending) - len(results)} not started"
+                f"Batch stopped | {completed}/{total_runs} complete, {paused} paused, {len(pending) - len(results)} not started"
             )
-            print("Restore judge access, unset SILICONFLOW_API_KEY and repeat the batch command.")
         return [result.get() for result in results]
 
 
@@ -329,7 +345,13 @@ def main():
             embedding_backend=args.embedding_backend,
         )
         # LoCoMo-Refined shares a judge client inside each process.
-        outcomes = run_parallel(worker, pending, args.jobs, args.plain or not sys.stdout.isatty())
+        outcomes = run_parallel(
+            worker,
+            pending,
+            args.jobs,
+            args.plain or not sys.stdout.isatty(),
+            completed=0 if args.resume else len(jobs) - len(pending),
+        )
         failed = [name for name, ok in outcomes if not ok]
     report(root, list(jobs))
     if failed:

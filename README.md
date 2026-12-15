@@ -183,16 +183,18 @@ waiting 1, 2, 4, 8 and 16 seconds. Use `--retries 0` for one attempt.
 The budget resets for each stage and on manual resume. A stage can include
 several HTTP requests, such as grading multiple references, embedding a
 batch of chunks or executing a multi-turn episode. A zero reward completes
-the event normally. Invalid settings or data can stop a stream immediately.
-When one stream pauses, its slot takes the next queued stream. After all
-scheduled work finishes, the launcher exits nonzero if any of it paused.
+the event normally. When any stage exhausts its retries, the whole batch
+pauses. Invalid settings, missing files and invalid checkpoints stop the
+batch without retrying. Only completed runs advance the overall counter.
 
 An authentication or balance error from the shared SiliconFlow judge pauses
 the entire batch immediately, without spending the five retries. The scheduler
-stops launching streams. Active streams can finish their current episode or
-memory write. QA predictions are saved before grading. Already-issued requests
-can still finish. A generic 403, rate limit or network failure uses the normal
-per-stage retry budget. Once the batch exits, restore account access, run
+stops launching streams and interrupts retry waits. Active streams can finish
+their current episode or memory write. QA predictions are saved before grading.
+Already-issued requests can still finish. The launcher reports the first
+failure, stream, stage and saved progress, then exits nonzero after workers
+stop. A generic 400 or 403, rate limit or network failure uses the normal
+per-stage retry budget. If judge credentials need replacing, run
 `unset SILICONFLOW_API_KEY` and repeat the same command with the same output
 directory. Enter the authorized key at the hidden prompt. The pause only
 applies to this invocation.
