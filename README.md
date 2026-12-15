@@ -167,6 +167,12 @@ Each QA is graded immediately and may incur SiliconFlow charges. Up to
 `--jobs` streams (default 2) run in separate processes. Each follows its own
 event order. To test a subset, use e.g. `--seeds 1 --output /mnt/data/AgentMemoryBench/outputs/pilot`.
 
+Use `--jobs 6 --judge-jobs 2` to run six streams with at most two simultaneous
+online judge requests across this batch. Each reference answer uses a slot
+only during the request. Local exact matches, agent calls and embeddings
+consume no judge slots. The default is two. Both limits can change on resume.
+Separate launchers have independent limits. This setting does not cap RPM or TPM.
+
 The default root is `/mnt/data/AgentMemoryBench/outputs/b0-qwen38/<suite>/`.
 Keep `batch.json` and `plans/` unchanged. Rerun the same command to continue.
 You can change the job count. Choose a fresh `--output` for different seeds,

@@ -95,6 +95,7 @@ def run_stream(
     retries: int = 0,
     progress: Callable[[int, int, str], None] | None = None,
     global_pause=None,
+    judge_slots=None,
 ) -> Path:
     if memory not in MEMORIES:
         raise ValueError(f"Unknown memory method {memory!r}. Available: {MEMORIES}")
@@ -184,6 +185,8 @@ def run_stream(
                     global_pause.set()
                 raise
             except Exception as exc:
+                if global_pause is not None and global_pause.is_set():
+                    raise StreamPaused from exc
                 if attempt == retries:
                     if global_pause is not None:
                         global_pause.set()
@@ -207,7 +210,9 @@ def run_stream(
     if memory in RETRIEVERS and embedding_backend == "siliconflow":
         os.environ["SILICONFLOW_API_KEY"] = siliconflow_api_key()
     with (
-        online_judge(questions) if judge else nullcontext() as grade,
+        online_judge(questions, judge_slots=judge_slots, global_pause=global_pause)
+        if judge
+        else nullcontext() as grade,
         (run / "scored.jsonl").open("w", encoding="utf-8") if judge else nullcontext() as scored,
         (run / "events.jsonl").open("w", encoding="utf-8") as log,
         predictions.open("w", encoding="utf-8") as answers,

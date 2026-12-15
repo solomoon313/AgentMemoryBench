@@ -68,6 +68,7 @@ def run_one(
     embedding_backend: str = "local",
     updates=None,
     global_pause=None,
+    judge_slots=None,
 ) -> tuple[str, bool]:
     name = slug if memory == "none" else f"{memory}/{slug}"
     run = root / "runs" / name
@@ -99,6 +100,7 @@ def run_one(
                 retries=retries,
                 progress=progress,
                 global_pause=global_pause,
+                judge_slots=judge_slots,
             )
             status = "complete"
         except StreamPaused:
@@ -118,7 +120,7 @@ def run_one(
     return name, status == "complete"
 
 
-def run_parallel(worker, pending, jobs, plain, completed=0):
+def run_parallel(worker, pending, jobs, plain, completed=0, judge_jobs=2):
     """Only the parent writes to the terminal. Reuse a row when a slot opens."""
     from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
     from rich.table import Column
@@ -129,7 +131,12 @@ def run_parallel(worker, pending, jobs, plain, completed=0):
         updates = manager.Queue()
 
         global_pause = manager.Event()
-        worker = partial(worker, updates=updates, global_pause=global_pause)
+        worker = partial(
+            worker,
+            updates=updates,
+            global_pause=global_pause,
+            judge_slots=manager.BoundedSemaphore(judge_jobs),
+        )
         # Submit only occupied slots so a global pause leaves queued streams untouched.
         results = [
             pool.apply_async(worker, job, error_callback=updates.put) for job in pending[:count]
@@ -261,6 +268,12 @@ def main():
     parser.add_argument("--tokenizer", type=Path)
     parser.add_argument("--plans-from", type=Path, help="Existing suite directory with batch.json")
     parser.add_argument("--jobs", type=int, default=2, help="Maximum simultaneous streams")
+    parser.add_argument(
+        "--judge-jobs",
+        type=int,
+        default=2,
+        help="Maximum concurrent online judge requests across this batch",
+    )
     parser.add_argument("--seeds", type=int, nargs="+")
     parser.add_argument("--retries", type=int, default=5, help="Extra attempts per failed stage")
     parser.add_argument(
@@ -270,8 +283,8 @@ def main():
     parser.add_argument("--plan-only", action="store_true", help="Freeze plans without model calls")
     args = parser.parse_args()
     seeds = args.seeds or ([1] if args.suite == "smoke" else [1, 2, 3])
-    if args.jobs < 1 or args.retries < 0 or len(seeds) != len(set(seeds)):
-        parser.error("Use positive jobs, nonnegative retries and distinct seeds")
+    if args.jobs < 1 or args.judge_jobs < 1 or args.retries < 0 or len(seeds) != len(set(seeds)):
+        parser.error("Use positive --jobs and --judge-jobs, nonnegative retries and distinct seeds")
     if len(set(args.memory)) != len(args.memory):
         parser.error("Specify each memory method once")
 
@@ -333,6 +346,7 @@ def main():
         return
     failed = []
     if pending:
+        print(f"Concurrency | streams={args.jobs} | judge requests={args.judge_jobs}")
         os.environ["SILICONFLOW_API_KEY"] = judge_api_key()
         worker = partial(
             run_one,
@@ -351,6 +365,7 @@ def main():
             args.jobs,
             args.plain or not sys.stdout.isatty(),
             completed=0 if args.resume else len(jobs) - len(pending),
+            judge_jobs=args.judge_jobs,
         )
         failed = [name for name, ok in outcomes if not ok]
     report(root, list(jobs))

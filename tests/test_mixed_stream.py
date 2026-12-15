@@ -167,7 +167,7 @@ def test_stream_boundaries(tmp_path, monkeypatch):
         return path
 
     @contextmanager
-    def judge(questions):
+    def judge(questions, **kwargs):
         assert questions == tmp_path / "questions.jsonl"
         assert not inputs
 
@@ -229,7 +229,7 @@ def test_grading_failure_stops_stream_and_ungraded_mode_skips_judge(tmp_path, mo
         raise RuntimeError("judge unavailable")
 
     monkeypatch.setattr(runner, "run_claude", answer)
-    monkeypatch.setattr(runner, "online_judge", lambda _: nullcontext(grade))
+    monkeypatch.setattr(runner, "online_judge", lambda _, **kwargs: nullcontext(grade))
     if judge:
         with pytest.raises(RuntimeError, match="judge unavailable"):
             runner.run_stream(manifest, tmp_path, None, model="local", memory="none", judge=True)

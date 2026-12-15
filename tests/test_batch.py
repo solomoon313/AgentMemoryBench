@@ -96,7 +96,7 @@ def test_retry_pending_grading_and_rebuild_logs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runner, "run_claude", answer)
     monkeypatch.setattr(runner, "run_episode", execute)
-    monkeypatch.setattr(runner, "online_judge", lambda _: nullcontext(grade))
+    monkeypatch.setattr(runner, "online_judge", lambda _, **kwargs: nullcontext(grade))
     assert batch.run_one(slug, root=tmp_path, url="local", model="test", retries=1) == (slug, True)
     run = tmp_path / "runs" / slug
     args = dict(model="test", memory="none", judge=True, resume_dir=run)
@@ -121,7 +121,7 @@ def test_retry_pending_grading_and_rebuild_logs(tmp_path, monkeypatch):
         runner.run_stream(manifest, tmp_path, None, **args)
 
 
-def offline_worker(slug, memory, *, root, updates, global_pause):
+def offline_worker(slug, memory, *, root, updates, global_pause, judge_slots):
     # Spawned processes exercise real checkpoints and progress messages without a model.
     def answer(session, *, question, **kwargs):
         if slug == "inflight":
@@ -142,7 +142,7 @@ def offline_worker(slug, memory, *, root, updates, global_pause):
 
     with (
         patch.object(runner, "run_claude", answer),
-        patch.object(runner, "online_judge", lambda _: nullcontext(grade)),
+        patch.object(runner, "online_judge", lambda _, **kwargs: nullcontext(grade)),
         patch.object(runner.time, "sleep", lambda _: None),
     ):
         return batch.run_one(
@@ -154,6 +154,7 @@ def offline_worker(slug, memory, *, root, updates, global_pause):
             retries=1,
             updates=updates,
             global_pause=global_pause,
+            judge_slots=judge_slots,
         )
 
 
@@ -223,3 +224,4 @@ def test_resume_selects_one_stream(tmp_path, monkeypatch):
     batch.main()
     assert run.call_args.args[1] == [(names[1], "none")]
     assert run.call_args.args[0].keywords["retries"] == 5
+    assert run.call_args.kwargs["judge_jobs"] == 2

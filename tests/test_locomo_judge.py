@@ -1,11 +1,76 @@
 """Run the pinned evaluator against a local OpenAI-compatible endpoint."""
 
 import json
+from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Lock, Thread
+from time import sleep
+from unittest.mock import patch
 
 import pytest
 
 from agentmemorybench.evaluation import locomo
 from agentmemorybench import batch, runner
+
+
+def local_worker(slug, memory, *, root, endpoint, **options):
+    with (
+        patch.object(locomo, "BASE_URL", endpoint),
+        patch.object(
+            runner, "run_claude", return_value=dict(result="navy", exit_code=0, is_error=False)
+        ),
+    ):
+        return batch.run_one(
+            slug, memory, root=root, url="unused", model="local", retries=0, **options
+        )
+
+
+@pytest.mark.skipif(not (locomo.SRC / "evaluate.py").exists(), reason="Run scripts/setup_judge.sh")
+def test_judge_limit_shared_across_streams_and_references(tmp_path, monkeypatch):
+    monkeypatch.setenv("SILICONFLOW_API_KEY", "test-only")
+    lock = Lock()
+    active = peak = calls = 0
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            nonlocal active, peak, calls
+            self.rfile.read(int(self.headers["Content-Length"]))
+            with lock:
+                active += 1
+                peak = max(peak, active)
+                calls += 1
+            sleep(0.15)
+            with lock:
+                active -= 1
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            message = dict(role="assistant", content=json.dumps(dict(label="CORRECT")))
+            self.wfile.write(json.dumps(dict(choices=[dict(index=0, message=message)])).encode())
+
+    jobs = [(slug, "none") for slug in ("db", "os", "kg")]
+    for slug, _ in jobs:
+        plan = tmp_path / "plans" / slug
+        plan.mkdir(parents=True)
+        question = dict(qa_id="a", question="Colour?")
+        events = [dict(kind="qa", **question)]
+        (plan / "manifest.json").write_text(
+            json.dumps(dict(task=slug, seed=1, history=6, events=events))
+        )
+        (plan / "questions.jsonl").write_text(
+            json.dumps(dict(**question, answer=["blue", "azure", "teal", "indigo"]))
+        )
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        worker = partial(
+            local_worker, root=tmp_path, endpoint=f"http://127.0.0.1:{server.server_port}/v1"
+        )
+        try:
+            results = batch.run_parallel(worker, jobs, jobs=3, judge_jobs=2, plain=True)
+        finally:
+            server.shutdown()
+    assert all(ok for _, ok in results)
+    assert calls == 12 and peak == 2
 
 
 @pytest.mark.skipif(not (locomo.SRC / "evaluate.py").exists(), reason="Run scripts/setup_judge.sh")
@@ -110,10 +175,15 @@ def test_judge_stops_at_six_and_resumes_saved_answer(api, tmp_path, monkeypatch)
         dict(qa_id="b", question="Next?", answer=["Blue skies"]),
     ]
     (plan / "questions.jsonl").write_text("\n".join(map(json.dumps, refs)))
-    args = dict(root=tmp_path, url="unused", model="local", retries=5)
+    from threading import BoundedSemaphore
+
+    slots = BoundedSemaphore(1)
+    args = dict(root=tmp_path, url="unused", model="local", retries=5, judge_slots=slots)
     for attempt in (1, 2):
         replies.extend([(503 if attempt == 1 else 429, dict(error="Offline"), None)] * 6)
         assert batch.run_one("db", **args) == ("db", False)
+        assert slots.acquire(False)
+        slots.release()
         assert len(requests) == attempt * 6 and answers == ["Which color?"]
         assert not (tmp_path / "runs/db/cost.json").exists()
     message = dict(role="assistant", content=json.dumps(dict(label="CORRECT")))

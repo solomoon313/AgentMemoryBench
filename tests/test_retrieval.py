@@ -157,7 +157,7 @@ def test_embedding_outage_resumes_after_grade(tokenizer, tmp_path, monkeypatch, 
 
     monkeypatch.setenv("SILICONFLOW_API_KEY", "private-test-key")
     monkeypatch.setattr(RetrievalMemory, "embed", embed)
-    monkeypatch.setattr(runner, "online_judge", lambda _: nullcontext(grade))
+    monkeypatch.setattr(runner, "online_judge", lambda _, **kwargs: nullcontext(grade))
     monkeypatch.setattr(runner, "run_claude", answer)
     run = tmp_path / "runs"
     settings = dict(model="test", memory=method, judge=True, tokenizer=path, resume_dir=run)

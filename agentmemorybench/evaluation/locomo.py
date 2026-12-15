@@ -33,7 +33,7 @@ def siliconflow_api_key() -> str:
 
 
 @contextmanager
-def online_judge(questions: Path):
+def online_judge(questions: Path, *, judge_slots=None, global_pause=None):
     """Reuse one judge client and event loop across the stream's synchronous decisions."""
     key = judge_api_key()
     with questions.open(encoding="utf-8") as file:
@@ -62,7 +62,20 @@ def online_judge(questions: Path):
     create = judge._create_completion
 
     async def counted(request):
-        response = await create(request)
+        # References for the same QA can run concurrently on this event loop.
+        # Yield while waiting so an earlier response can release its slot.
+        if judge_slots is not None:
+            while not judge_slots.acquire(False):
+                if global_pause is not None and global_pause.is_set():
+                    raise RuntimeError("Batch paused while waiting for judge")
+                await asyncio.sleep(0.05)
+        try:
+            if global_pause is not None and global_pause.is_set():
+                raise RuntimeError("Batch paused before judge request")
+            response = await create(request)
+        finally:
+            if judge_slots is not None:
+                judge_slots.release()
         completions.append(response.usage)
         return response
 
