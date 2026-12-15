@@ -10,6 +10,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from agentmemorybench.agents.claude_code import run_claude, run_episode
+from agentmemorybench.runner import run_stream
 
 
 def test_locomo_keeps_one_turn(monkeypatch):
@@ -272,7 +273,7 @@ def test_api_error_with_success_subtype(db, monkeypatch, tmp_path):
     assert requests[-1][1:3] == ("/api/cancel", "37")
 
 
-@pytest.mark.parametrize("failure", ["timeout", "no_submission", "cli_error"])
+@pytest.mark.parametrize("failure", ["timeout", "cli_error"])
 def test_cli_failure_releases_worker(db, monkeypatch, tmp_path, failure):
     controller, requests, replies = db
     replies.append((200, None, None))
@@ -280,10 +281,7 @@ def test_cli_failure_releases_worker(db, monkeypatch, tmp_path, failure):
     def cli(command, **kwargs):
         if failure == "timeout":
             raise subprocess.TimeoutExpired(command, kwargs["timeout"])
-        if failure == "cli_error":
-            return subprocess.CompletedProcess(command, 1, stdout="", stderr="bad key test-secret")
-        result = {"type": "result", "subtype": "success", "is_error": False, "result": "just prose"}
-        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(result))
+        return subprocess.CompletedProcess(command, 1, stdout="", stderr="bad key test-secret")
 
     monkeypatch.setattr(subprocess, "run", cli)
     with pytest.raises(subprocess.TimeoutExpired if failure == "timeout" else RuntimeError):
@@ -291,3 +289,87 @@ def test_cli_failure_releases_worker(db, monkeypatch, tmp_path, failure):
     assert requests[-1][1:3] == ("/api/cancel", "37")
     text = next(tmp_path.glob("*.json")).read_text(encoding="utf-8")
     assert "test-secret" not in text and "error" in json.loads(text)
+
+
+def test_no_submission_is_a_failed_attempt(db, monkeypatch, tmp_path):
+    controller, requests, replies = db
+    replies.append((200, None, None))
+
+    def cli(command, **kwargs):
+        result = dict(type="result", subtype="success", is_error=False, result="Task complete!")
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(result))
+
+    monkeypatch.setattr(subprocess, "run", cli)
+    path = run_episode(controller, 0, tmp_path, model="local-model")
+    trace = json.loads(path.read_text())
+    assert trace["status"] == "agent stopped early" and trace["reward"] == 0
+    assert trace["turns"] == [] and requests[-1][1:3] == ("/api/cancel", "37")
+
+
+def test_alfworld_early_stop_is_checkpointed_without_retry(api, monkeypatch, tmp_path):
+    controller, requests, replies = api
+    task = "alfworld-std"
+    initial = dict(
+        messages=[dict(role="user", content="Heat a cup")],
+        tools=[dict(function=dict(name="take_action"))],
+    )
+    observation = dict(
+        role="tool", tool_call_id="call_1023_1", content="You put a mug in cabinet 1."
+    )
+    replies.extend(
+        [
+            (200, {task: {}}, None),
+            (200, [38], None),
+            (200, initial, "1023"),
+            (200, dict(finish=False, status="running", reward=0, messages=[observation]), None),
+            (200, None, None),
+        ]
+    )
+
+    def answer(session, **kwargs):
+        session.call_tool("take_action", action="put mug 1 in/on cabinet 1")
+        return dict(subtype="success", is_error=False, exit_code=0, result="The task is complete!")
+
+    monkeypatch.setattr("agentmemorybench.agents.claude_code.run_claude", answer)
+    plan = tmp_path / "manifest.json"
+    plan.write_text(
+        json.dumps(
+            dict(
+                task="alfworld",
+                history=6,
+                seed=1,
+                events=[dict(kind="execution", task=task, index=38)],
+            )
+        )
+    )
+    run = run_stream(
+        plan,
+        tmp_path,
+        controller,
+        model="test",
+        memory="none",
+        retries=5,
+        resume_dir=tmp_path / "run",
+    )
+    assert [r[1] for r in requests[2:]] == ["/api/start_sample", "/api/interact", "/api/cancel"]
+    record = json.loads((run / "checkpoints/000000.done.json").read_text())["record"]
+    assert (
+        record["status"] == "agent stopped early"
+        and record["reward"] == 0
+        and record["actions"] == 1
+    )
+    assert json.loads((run / "cost.json").read_text())["execution_successes"] == 0
+
+
+def test_missing_worker_reply_is_still_an_error(db, monkeypatch, tmp_path):
+    controller, _, replies = db
+    replies.extend([(503, dict(message="worker offline"), None), (200, None, None)])
+
+    def answer(session, **kwargs):
+        with pytest.raises(RuntimeError, match="worker offline"):
+            session.call_tool("execute_sql", query="SELECT 1")
+        return dict(subtype="success", is_error=False, exit_code=0, result="Done")
+
+    monkeypatch.setattr("agentmemorybench.agents.claude_code.run_claude", answer)
+    with pytest.raises(RuntimeError, match="Missing worker response"):
+        run_episode(controller, 0, tmp_path, model="test")

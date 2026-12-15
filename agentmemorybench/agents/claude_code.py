@@ -196,20 +196,25 @@ def run_episode(
                 )
             if not session.closed:
                 check_result(trace["cli"])
+                if any("response" not in turn for turn in session.turns):
+                    raise RuntimeError("Missing worker response during tool execution")
                 if task == "kg-std":
                     # KG grades the assistant's final text, not a submission tool.
                     session.step({"role": "assistant", "content": trace["cli"]["result"]})
-            if not session.closed:
-                raise RuntimeError("Claude Code exited before the worker finished")
-            final = session.turns[-1]["response"]
-            trace.update(status=final["status"], reward=final["reward"])
-            if final["status"] not in {
-                "completed",
-                "task limit reached",
-                "agent invalid action",
-                "agent validation failed",
-            }:
-                raise RuntimeError(f"Worker ended with status {final['status']}")
+            if session.closed:
+                final = session.turns[-1]["response"]
+                trace.update(status=final["status"], reward=final["reward"])
+                if final["status"] not in {
+                    "completed",
+                    "task limit reached",
+                    "agent invalid action",
+                    "agent validation failed",
+                }:
+                    raise RuntimeError(f"Worker ended with status {final['status']}")
+            else:
+                # A normal text exit is the agent's decision. The context manager
+                # cancels the open worker session without granting another attempt.
+                trace.update(status="agent stopped early", reward=0)
     except Exception as error:
         trace["error"] = str(error)
         raise
@@ -219,7 +224,7 @@ def run_episode(
         print(f"Trace: {path}", flush=True)
 
     print(
-        f"{task}[{index}] | {final['status']} | reward={final['reward']} | "
+        f"{task}[{index}] | {trace['status']} | reward={trace['reward']} | "
         f"actions={len(session.turns)}"
     )
     return path

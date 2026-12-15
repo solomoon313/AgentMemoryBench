@@ -330,13 +330,15 @@ def run_stream(
                     task=task,
                     index=event["index"],
                     trace=path.relative_to(run).as_posix(),
+                    status=trace.get("status"),
                     reward=trace["reward"],
                     actions=len(trace["turns"]),
                 )
                 messages = [trace["initial"]["messages"][-1]]
                 for turn in trace["turns"]:
                     messages.append(turn["action"])
-                    messages.extend(tool_observations(turn))
+                    if turn["action"].get("tool_calls"):
+                        messages.extend(tool_observations(turn))
             else:
                 raise ValueError(f"Unknown event kind {kind}")
             if save_update and not restored:

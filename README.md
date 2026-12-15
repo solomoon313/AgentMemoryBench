@@ -125,7 +125,13 @@ a closing message. A CLI error or timeout during that wrap-up is logged in
 
 The JSON trace includes the initial task, actions, worker responses, native score, elapsed time, CLI version, reported model, tools and usage when available. Terminal grading data stays on the evaluator side. Keep raw traces out of agent memory.
 
-Read both `status` and `reward`. A completed submission can earn 0. A task limit, invalid action or failed agent validation is recorded as a model outcome. Infrastructure errors and a CLI exit with an unfinished episode raise an exception.
+Read both `status` and `reward`. A completed submission can earn 0. A task
+limit, invalid action or failed agent validation is recorded as a model
+outcome. When the CLI ends normally while the worker is still running, the
+runner records `agent stopped early` with reward 0 and releases the session.
+KG gets its usual final text submission first. Infrastructure errors still
+raise exceptions. Start fresh streams for comparisons with this scoring rule.
+Older runs could retry early exits and thereby change later memory.
 
 ## Run an online mixed stream
 
