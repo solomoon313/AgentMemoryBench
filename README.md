@@ -151,15 +151,19 @@ Start with a small parallel check. The other two commands only freeze schedules.
 
 ```bash
 bash scripts/run_b0.sh smoke --jobs 2
-bash scripts/run_b0.sh controlled --plan-only
-bash scripts/run_b0.sh ms-all --plan-only
+bash scripts/run_b0.sh stage1 --plan-only
+bash scripts/run_b0.sh stage2 --plan-only
 ```
 
 | Suite | Histories and tasks | Default seeds | Streams | QA + execution targets |
 | --- | --- | --- | ---: | ---: |
 | `smoke` | First two pairs of history 6 for each of DB and OS | 1 | 2 | 4 + 4 |
-| `controlled` | Histories 6 and 2, each with five single domains and balanced-5 | 1, 2, 3 | 36 | 3,582 + 3,582 |
-| `ms-all` | All ten histories, each with five domains mixed | 1, 2, 3 | 30 | 2,565 + 2,565 |
+| `stage1` | Histories 6 and 2 paired separately with each of five domains | 1, 2, 3 | 30 | 2,985 + 2,985 |
+| `stage2` | Histories 0–9, each with five domains mixed using balanced-5 | 1, 2, 3 | 30 | 2,565 + 2,565 |
+
+The two stages use separate output directories. Stage 2 draws independently
+for each history. Earlier `controlled` and `ms-all` suites remain available
+for reproducing previous runs, with their original sampling rules.
 
 Remove `--plan-only` to run a frozen suite with Qwen3.8-27B at medium effort.
 The parent process reads `SILICONFLOW_API_KEY` or prompts once for the batch.
@@ -290,7 +294,7 @@ The first launch copies the matching B0 plans from
 Otherwise it draws one shared set from the live worker IDs. Both methods use
 the same questions, order and execution IDs, with independent memory per run.
 The smoke suite runs each method on DB and OS, with two QA and two execution
-targets per stream. Use `controlled` or `ms-all` in place of `smoke` for the full suites.
+targets per stream. Use `stage1` or `stage2` in place of `smoke` for the full suites.
 
 | Method | Embedding key | Retrieved text |
 | --- | --- | --- |

@@ -28,6 +28,10 @@ def freeze(root: Path, suite: str, seeds: list[int], controller: Controller, dat
     histories = load_histories(data)
     if suite == "smoke":
         tasks, users = ("db", "os"), (6,)
+    elif suite == "stage1":
+        tasks, users = DOMAINS, (6, 2)
+    elif suite == "stage2":
+        tasks, users = ("balanced-5",), sorted(histories)
     elif suite == "controlled":
         tasks, users = (*DOMAINS, "balanced-5"), (6, 2)
     else:
@@ -284,7 +288,7 @@ def report(root: Path, streams: list[str]):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=["smoke", "controlled", "ms-all"])
+    parser.add_argument("suite", choices=["smoke", "stage1", "stage2", "controlled", "ms-all"])
     parser.add_argument("--output", type=Path, default=Path("outputs/b0"))
     parser.add_argument("--model", default="Qwen/Qwen3.8-27B")
     parser.add_argument("--url", default=DEFAULT_URL)

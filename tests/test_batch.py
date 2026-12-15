@@ -19,6 +19,8 @@ from agentmemorybench.environments.locomo import PUBLIC
     "suite,streams,targets",
     [
         ("smoke", 2, 8),
+        ("stage1", 30, 5970),
+        ("stage2", 30, 5130),
         ("controlled", 36, 7164),
         ("ms-all", 30, 5130),
     ],
@@ -34,12 +36,20 @@ def test_freeze_once(tmp_path, monkeypatch, suite, streams, targets):
     root = tmp_path / suite
     slugs = json.loads((root / "batch.json").read_text())["streams"]
     assert len(slugs) == len(set(slugs)) == streams
+    if suite == "stage1":
+        assert {s.split("/")[0] for s in slugs} == set(batch.DOMAINS)
+    if suite == "stage2":
+        assert all(s.startswith("balanced-5/") for s in slugs)
     count = 0
     for slug in slugs:
         path = root / "plans" / slug / "manifest.json"
         events = json.loads(path.read_text(encoding="utf-8"))["events"]
         kinds = [e["kind"] for e in events]
         assert kinds.count("execution") == kinds.count("qa")
+        if suite == "stage2":
+            ids = [e["task"] for e in events if e["kind"] == "execution"]
+            sizes = [ids.count(batch.TASKS[d]) for d in batch.DOMAINS]
+            assert max(sizes) - min(sizes) <= 1
         count += len(kinds) - kinds.count("session")
     assert count == targets
     sys.argv.extend(["--model", "changed"])
