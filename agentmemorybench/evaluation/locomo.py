@@ -62,6 +62,16 @@ def online_judge(questions: Path):
         completions.append(response.usage)
         return response
 
+    # The pinned evaluator calls this hook before Tenacity sleeps. Hand the
+    # failure back to the stream instead of nesting two retry loops.
+    def defer_retry(state):
+        cause = state.outcome.exception()
+        raise RuntimeError(
+            f"LoCoMo judge request failed ({type(cause).__name__}): {cause}"
+        ) from cause
+
+    judge._get_client().max_retries = 0
+    judge._log_retry = defer_retry
     judge._create_completion = counted
     with closing(asyncio.new_event_loop()) as loop:
 
@@ -75,15 +85,23 @@ def online_judge(questions: Path):
                 llm_judge=name,
                 strict=True,
             )
-            row = loop.run_until_complete(
-                evaluate._evaluate_public_record(
-                    record=record,
-                    enabled_metrics=set(evaluate.DEFAULT_PUBLIC_METRICS),
-                    judge_fn=None,
-                    llm_judge=name,
-                    llm_runtime=runtime,
-                )
+            evaluation = evaluate._evaluate_public_record(
+                record=record,
+                enabled_metrics=set(evaluate.DEFAULT_PUBLIC_METRICS),
+                judge_fn=None,
+                llm_judge=name,
+                llm_runtime=runtime,
             )
+            try:
+                row = loop.run_until_complete(evaluation)
+            except Exception:
+                # A question can have several concurrent reference answers.
+                pending = asyncio.all_tasks(loop)
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+                raise
             if usage is not None:
                 usage["judge_calls"] = len(completions)
                 for field, key in (("prompt_tokens", "input"), ("completion_tokens", "output")):

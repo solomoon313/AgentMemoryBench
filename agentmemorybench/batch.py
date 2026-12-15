@@ -5,6 +5,9 @@ import csv
 import json
 import os
 import shutil
+import sys
+import time
+from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
 from multiprocessing import get_context
 from pathlib import Path
@@ -63,9 +66,22 @@ def run_one(
     tokenizer: Path | None = None,
     memory_tokens: int = DEFAULT_BUDGET,
     embedding_backend: str = "local",
+    updates=None,
 ) -> tuple[str, bool]:
     name = slug if memory == "none" else f"{memory}/{slug}"
-    for attempt in range(retries + 1):
+    run = root / "runs" / name
+    run.mkdir(parents=True, exist_ok=True)
+    log_path = run / f"run-{time.time_ns()}.log"
+    current = (0, 0, "Loading")
+
+    def progress(done, total, phase):
+        nonlocal current
+        current = (done, total, phase)
+        if updates is not None:
+            updates.put((name, *current, "running"))
+
+    progress(*current)
+    with log_path.open("w", encoding="utf-8") as log, redirect_stdout(log), redirect_stderr(log):
         try:
             run_stream(
                 root / "plans" / slug / "manifest.json",
@@ -77,15 +93,82 @@ def run_one(
                 memory_tokens=memory_tokens,
                 embedding_backend=embedding_backend,
                 judge=True,
-                resume_dir=root / "runs" / name,
+                resume_dir=run,
+                retries=retries,
+                progress=progress,
             )
-            return name, True
+            status = "complete"
         except Exception as exc:
-            # Isolate a failed stream without discarding progress on the others.
-            print(f"[{name}] attempt {attempt + 1}: {type(exc).__name__}: {exc}", flush=True)
-            if isinstance(exc, ValueError):
-                break
-    return name, False
+            status = "paused"
+            detail = str(exc)
+            if key := os.getenv("SILICONFLOW_API_KEY"):
+                detail = detail.replace(key, "[redacted]")
+            print(f"{current}: {type(exc).__name__}: {detail}", flush=True)
+    if updates is not None:
+        updates.put((name, *current, status))
+    return name, status == "complete"
+
+
+def run_parallel(worker, pending, jobs, plain):
+    """Only the parent writes to the terminal. Reuse a row when a slot opens."""
+    from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
+    from rich.table import Column
+
+    count = min(jobs, len(pending))
+    ctx = get_context("spawn")
+    with ctx.Manager() as manager, ctx.Pool(count) as pool:
+        updates = manager.Queue()
+
+        def finish(_):
+            updates.put(None)
+
+        results = pool.starmap_async(
+            partial(worker, updates=updates),
+            pending,
+            chunksize=1,
+            callback=finish,
+            error_callback=finish,
+        )
+        display = Progress(
+            TextColumn("{task.description}", style="bold cyan", table_column=Column(no_wrap=True)),
+            BarColumn(bar_width=None, table_column=Column(ratio=1, min_width=6)),
+            TextColumn("{task.completed:.0f}/{task.total:.0f}"),
+            TextColumn("{task.percentage:>3.0f}%"),
+            TimeElapsedColumn(),
+            TextColumn("{task.fields[phase]}", markup=False, table_column=Column(no_wrap=True)),
+            disable=plain,
+            expand=True,
+            redirect_stdout=False,
+            redirect_stderr=False,
+        )
+        with display:
+            overall = display.add_task("AgentMemoryBench", total=len(pending), phase="streams")
+            free = [display.add_task("Idle", total=1, phase="", start=False) for _ in range(count)]
+            active = {}
+            paused = 0
+            while (update := updates.get()) is not None:
+                name, done, total, phase, status = update
+                if name not in active:
+                    active[name] = free.pop(0)
+                    display.reset(active[name], description=name, total=max(1, total), phase=phase)
+                slot = active[name]
+                display.update(slot, completed=done, total=max(1, total), phase=phase)
+                if status != "running":
+                    free.append(active.pop(name))
+                    paused += status == "paused"
+                    display.update(overall, advance=1, phase=f"{paused} paused")
+                    display.update(slot, phase=status, visible=status == "complete")
+                if status == "paused":
+                    message = f"PAUSED  {name}  {done}/{total}  {phase}  |  --resume {name}"
+                    display.console.print(message, style="bold yellow", markup=False)
+                elif plain and (
+                    phase in {"Ready", "Saved"} or "retry" in phase or status == "complete"
+                ):
+                    print(
+                        f"{name}  {done}/{total}  {phase if status == 'running' else status}",
+                        flush=True,
+                    )
+        return results.get()
 
 
 def report(root: Path, streams: list[str]):
@@ -149,9 +232,11 @@ def main():
     parser.add_argument("--plans-from", type=Path, help="Existing suite directory with batch.json")
     parser.add_argument("--jobs", type=int, default=2, help="Maximum simultaneous streams")
     parser.add_argument("--seeds", type=int, nargs="+")
+    parser.add_argument("--retries", type=int, default=5, help="Extra attempts per failed stage")
     parser.add_argument(
-        "--retries", type=int, default=1, help="Extra attempts per interrupted stream"
+        "--resume", metavar="STREAM", help="Continue just this stream from batch.json"
     )
+    parser.add_argument("--plain", action="store_true", help="Line-based progress for log files")
     parser.add_argument("--plan-only", action="store_true", help="Freeze plans without model calls")
     args = parser.parse_args()
     seeds = args.seeds or ([1] if args.suite == "smoke" else [1, 2, 3])
@@ -162,6 +247,8 @@ def main():
 
     root = args.output / args.suite
     index = root / "batch.json"
+    if args.resume and not index.exists():
+        parser.error(f"No saved batch at {index}")
     settings = dict(
         suite=args.suite,
         seeds=seeds,
@@ -203,10 +290,15 @@ def main():
         for slug in streams
         for method in args.memory
     }
+    if args.resume and args.resume not in jobs:
+        parser.error(f"Unknown stream {args.resume!r} in {index}")
     pending = [
-        job for name, job in jobs.items() if not (root / "runs" / name / "cost.json").exists()
+        job
+        for name, job in jobs.items()
+        if (not args.resume or name == args.resume)
+        and not (root / "runs" / name / "cost.json").exists()
     ]
-    print(f"{index} | {len(jobs)} runs, {len(pending)} remaining", flush=True)
+    print(f"{index} | {len(jobs)} runs, {len(pending)} scheduled", flush=True)
     if args.plan_only:
         return
     failed = []
@@ -223,13 +315,14 @@ def main():
             embedding_backend=args.embedding_backend,
         )
         # LoCoMo-Refined shares a judge client inside each process.
-        with get_context("spawn").Pool(min(args.jobs, len(pending))) as pool:
-            for slug, ok in pool.starmap(worker, pending, chunksize=1):
-                if not ok:
-                    failed.append(slug)
+        outcomes = run_parallel(worker, pending, args.jobs, args.plain or not sys.stdout.isatty())
+        failed = [name for name, ok in outcomes if not ok]
     report(root, list(jobs))
     if failed:
-        raise SystemExit("Incomplete streams: " + ", ".join(failed))
+        print("Resume all paused streams by repeating the command, or append one option:")
+        for name in failed:
+            print(f"  --resume {name}   (logs in {root / 'runs' / name})")
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

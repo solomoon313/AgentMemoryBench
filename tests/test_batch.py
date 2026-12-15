@@ -2,6 +2,8 @@ import csv
 import json
 import sys
 from contextlib import nullcontext
+from functools import partial
+from unittest.mock import patch
 from unittest.mock import Mock
 
 import pytest
@@ -116,3 +118,62 @@ def test_retry_pending_grading_and_rebuild_logs(tmp_path, monkeypatch):
     questions.write_text("changed")
     with pytest.raises(ValueError, match="Different plan"):
         runner.run_stream(manifest, tmp_path, None, **args)
+
+
+def offline_worker(slug, memory, *, root, updates):
+    # Spawned processes exercise real checkpoints and progress messages without a model.
+    def answer(session, *, question, **kwargs):
+        if slug == "broken" and question == "second":
+            return dict(result="API Error: 503", is_error=True, exit_code=1)
+        return dict(result="ok", is_error=False, exit_code=0)
+
+    def grade(prediction, *, usage):
+        return dict(llm_score=1)
+
+    with (
+        patch.object(runner, "run_claude", answer),
+        patch.object(runner, "online_judge", lambda _: nullcontext(grade)),
+        patch.object(runner.time, "sleep", lambda _: None),
+    ):
+        return batch.run_one(
+            slug, memory, root=root, model="test", url="local", retries=5, updates=updates
+        )
+
+
+def test_parallel_failure_isolated_and_later_work_runs(tmp_path, capsys):
+    jobs = [(slug, "none") for slug in ("broken", "healthy", "queued")]
+    for slug, _ in jobs:
+        plan = tmp_path / "plans" / slug
+        plan.mkdir(parents=True)
+        events = [dict(kind="qa", qa_id=q, question=q) for q in ("first", "second", "third")]
+        (plan / "manifest.json").write_text(
+            json.dumps(dict(task="db", seed=1, history=6, events=events))
+        )
+        (plan / "questions.jsonl").write_text("")
+    results = batch.run_parallel(partial(offline_worker, root=tmp_path), jobs, jobs=2, plain=True)
+    assert results == [("broken", False), ("healthy", True), ("queued", True)]
+    output = capsys.readouterr().out
+    assert "retry 5/5" in output and "--resume broken" in output
+    assert "reward=" not in output
+    interrupted = tmp_path / "runs/broken"
+    assert not (interrupted / "cost.json").exists()
+    assert len((interrupted / "events.jsonl").read_text().splitlines()) == 1
+    for slug in ("healthy", "queued"):
+        assert json.loads((tmp_path / "runs" / slug / "cost.json").read_text())["events"] == 3
+
+
+def test_resume_selects_one_stream(tmp_path, monkeypatch):
+    (tmp_path / "smoke").mkdir()
+    names = ["db/seed-1/locomo-6", "os/seed-1/locomo-6"]
+    monkeypatch.setattr(batch, "freeze", lambda *args: names)
+    args = ["batch", "smoke", "--output", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", [*args, "--plan-only"])
+    batch.main()
+    monkeypatch.setattr(sys, "argv", [*args, "--resume", names[1]])
+    monkeypatch.setattr(batch, "judge_api_key", lambda: "test")
+    monkeypatch.setenv("SILICONFLOW_API_KEY", "test")
+    run = Mock(return_value=[(names[1], True)])
+    monkeypatch.setattr(batch, "run_parallel", run)
+    batch.main()
+    assert run.call_args.args[1] == [(names[1], "none")]
+    assert run.call_args.args[0].keywords["retries"] == 5

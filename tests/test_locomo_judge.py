@@ -5,6 +5,7 @@ import json
 import pytest
 
 from agentmemorybench.evaluation import locomo
+from agentmemorybench import batch, runner
 
 
 @pytest.mark.skipif(not (locomo.SRC / "evaluate.py").exists(), reason="Run scripts/setup_judge.sh")
@@ -82,3 +83,41 @@ def test_refined_evaluator(api, tmp_path, monkeypatch, label, expected):
         judge_output_tokens=6 if expected else None,
     )
     assert len(prompts) == 1 and len(requests) == 2
+
+
+@pytest.mark.skipif(not (locomo.SRC / "evaluate.py").exists(), reason="Run scripts/setup_judge.sh")
+def test_judge_stops_at_six_and_resumes_saved_answer(api, tmp_path, monkeypatch):
+    controller, requests, replies = api
+    monkeypatch.setattr(locomo, "BASE_URL", controller.base_url)
+    monkeypatch.setenv("SILICONFLOW_API_KEY", "test-only")
+    monkeypatch.setattr(runner.time, "sleep", lambda _: None)
+    answers = []
+
+    def answer(*args, **kwargs):
+        answers.append(kwargs["question"])
+        return dict(result="Blue skies", is_error=False, exit_code=0)
+
+    monkeypatch.setattr(runner, "run_claude", answer)
+    plan = tmp_path / "plans" / "db"
+    plan.mkdir(parents=True)
+    question = dict(qa_id="a", question="Which color?")
+    events = [dict(kind="qa", **question), dict(kind="qa", qa_id="b", question="Next?")]
+    (plan / "manifest.json").write_text(
+        json.dumps(dict(task="db", seed=1, history=6, events=events))
+    )
+    refs = [
+        dict(**question, answer=["Blue"]),
+        dict(qa_id="b", question="Next?", answer=["Blue skies"]),
+    ]
+    (plan / "questions.jsonl").write_text("\n".join(map(json.dumps, refs)))
+    args = dict(root=tmp_path, url="unused", model="local", retries=5)
+    for attempt in (1, 2):
+        replies.extend([(503, dict(error="Offline"), None)] * 6)
+        assert batch.run_one("db", **args) == ("db", False)
+        assert len(requests) == attempt * 6 and answers == ["Which color?"]
+        assert not (tmp_path / "runs/db/cost.json").exists()
+    message = dict(role="assistant", content=json.dumps(dict(label="CORRECT")))
+    replies.append((200, {"choices": [{"index": 0, "message": message}]}, None))
+    assert batch.run_one("db", **args) == ("db", True)
+    assert len(requests) == 13 and answers == ["Which color?", "Next?"]
+    assert json.loads((tmp_path / "runs/db/cost.json").read_text())["qa_correct"] == 2

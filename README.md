@@ -172,13 +172,36 @@ Keep `batch.json` and `plans/` unchanged. Rerun the same command to continue.
 You can change the job count. Choose a fresh `--output` for different seeds,
 data, model settings or a new experiment. Run one launcher per output suite.
 
-Each stream under `runs/` saves completed events to `checkpoints/`, including
-zero rewards. If grading fails after an answer is saved, the next attempt
-grades that answer directly. An interrupted execution restarts its episode.
-The launcher allows one extra attempt per stream on errors by default
-(`--retries 0` disables it). Configuration and data validation errors stop
-that stream immediately. Other streams continue. The launcher exits with a
-nonzero status if streams remain unfinished.
+Interactive terminals show a batch counter and one progress bar per active
+slot. The counters include dialogue sessions. A step advances after its
+checkpoint is saved. Use `--plain` for line-based output, also selected when
+stdout is redirected. Each attempt to run a stream has a separate
+`runs/<stream>/run-*.log`. Existing environments need `python -m pip install 'rich>=13'`.
+
+The runner retries failed stages up to five times after the first attempt,
+waiting 1, 2, 4, 8 and 16 seconds. Use `--retries 0` for one attempt.
+The budget resets for each stage and on manual resume. A stage can include
+several HTTP requests, such as grading multiple references, embedding a
+batch of chunks or executing a multi-turn episode. A zero reward completes
+the event normally. Invalid settings or data can stop a stream immediately.
+When one stream pauses, its slot takes the next queued stream. After all
+scheduled work finishes, the launcher exits nonzero if any of it paused.
+
+Repeat the command to continue all unfinished streams. To resume just one,
+append the printed `--resume` option to the original command. For example,
+
+```bash
+bash scripts/run_retrieval.sh smoke --resume streamicl/db/seed-1/locomo-6
+bash scripts/run_b0.sh smoke --resume db/seed-1/locomo-6
+```
+
+Keep the stream's `checkpoints/` directory. Completed events (including zero
+rewards) restore in order. StreamICL and Chunk-level RAG restore stored text,
+vectors, positions and chunk IDs from each `*.done.json`. A saved
+`*.answer.json` resumes at grading. A scored retrieval event with
+`*.ready.json` resumes at memory update. An unfinished Docker episode starts
+again from its original sample ID in a fresh session. The next event waits
+until the current one completes.
 
 At batch end, `summary.csv` lists one row per stream. Only streams with
 `cost.json` contribute measurements. Incomplete rows have blank metrics.
@@ -381,7 +404,8 @@ The file command uses the upstream CLI with its default concurrency of four
 questions. The online runner calls the same pinned record scorer one QA at a
 time and reuses the judge client. Both keep the default `refined` prompt,
 temperature zero, thinking disabled with the upstream compatibility fallback,
-normalization, retries and scoring rules. Exact matches and empty answers are
+normalization and scoring rules. The online runner manages retries at the
+grading stage. File scoring keeps upstream retries. Exact matches and empty answers are
 handled locally. Other requests contain the question, one reference and the
 normalized prediction. Only evaluate text approved for the provider.
 Use `llm_score` for QA accuracy. The scorer breaks ties across references using

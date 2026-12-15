@@ -17,6 +17,7 @@ def test_locomo_keeps_one_turn(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "local")
 
     def cli(command, **kwargs):
+        assert kwargs["env"]["CLAUDE_CODE_MAX_RETRIES"] == "0"
         assert command[command.index("--max-turns") + 1] == "1"
         assert "--allowedTools" not in command
         result = dict(type="result", subtype="success", is_error=False, result="bowling")

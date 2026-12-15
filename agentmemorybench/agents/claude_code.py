@@ -70,6 +70,7 @@ def run_claude(
         env.update(
             CLAUDE_CONFIG_DIR=str(root / "config"),
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+            CLAUDE_CODE_MAX_RETRIES="0",
             ENABLE_TOOL_SEARCH="false",
         )
         # Pass the task on stdin. The CLI owns all model turns in this episode.
@@ -133,7 +134,7 @@ def run_claude(
                 f"Claude Code exited {result.returncode} without a result: {detail[-500:]}"
             )
         if summary["is_error"] or result.returncode:
-            detail = summary["result"] or result.stderr or "No error details returned"
+            detail = summary.get("result") or result.stderr or "No error details returned"
             summary["result"] = detail.replace(env["ANTHROPIC_API_KEY"], "[redacted]")
         return summary
 

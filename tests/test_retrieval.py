@@ -74,6 +74,7 @@ def test_embedding_backend(tokenizer, monkeypatch):
     monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=SimpleNamespace))
     monkeypatch.setenv("SILICONFLOW_API_KEY", "judge-key")
     local = StreamICL(encoder).api
+    assert local.max_retries == 0
     assert local.base_url == "http://127.0.0.1:18081/v1" and local.api_key == "local"
     cloud = ChunkRAG(encoder, "siliconflow").api
     assert cloud.base_url == "https://api.siliconflow.cn/v1" and cloud.api_key == "judge-key"
@@ -140,7 +141,7 @@ def test_embedding_outage_resumes_after_grade(tokenizer, tmp_path, monkeypatch, 
 
     def embed(self, texts, usage):
         keys.extend(texts)
-        if len(keys) == 3:
+        if 3 <= len(keys) <= 8:
             raise RuntimeError("embedding offline")
         usage.add_embedding(5)
         return [[1]] * len(texts)
@@ -160,8 +161,14 @@ def test_embedding_outage_resumes_after_grade(tokenizer, tmp_path, monkeypatch, 
     monkeypatch.setattr(runner, "run_claude", answer)
     run = tmp_path / "runs"
     settings = dict(model="test", memory=method, judge=True, tokenizer=path, resume_dir=run)
+    monkeypatch.setattr(runner.time, "sleep", lambda _: None)
     with pytest.raises(RuntimeError, match="embedding offline"):
-        runner.run_stream(manifest, tmp_path, None, **settings)
+        runner.run_stream(manifest, tmp_path, None, retries=5, **settings)
+    assert len(keys) == 8 and grades == ["a"] and len(calls) == 1
+    assert not (run / "cost.json").exists()
+    stored = json.loads((run / "checkpoints" / "000000.done.json").read_text())
+    assert stored["entries"][0]["vector"] == [1]
+    assert "dialogue fact" in stored["entries"][0]["content"]
     runner.run_stream(manifest, tmp_path, None, **settings)
     assert grades == ["a", "b"] and len(calls) == 2
     assert keys.count("dialogue fact") == 1

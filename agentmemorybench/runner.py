@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import time
+from collections.abc import Callable
 from contextlib import nullcontext
 from hashlib import sha256
 from pathlib import Path
@@ -87,6 +88,8 @@ def run_stream(
     memory_tokens: int = DEFAULT_BUDGET,
     embedding_backend: str = "local",
     resume_dir: Path | None = None,
+    retries: int = 0,
+    progress: Callable[[int, int, str], None] | None = None,
 ) -> Path:
     if memory not in MEMORIES:
         raise ValueError(f"Unknown memory method {memory!r}. Available: {MEMORIES}")
@@ -154,7 +157,31 @@ def run_stream(
             completed.append(item)
     if not saved.exists():
         saved.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"Run: {run} | saved events {len(completed)}/{len(plan['events'])}", flush=True)
+    total_events = len(plan["events"])
+    print(f"Run: {run} | saved events {len(completed)}/{total_events}", flush=True)
+    if progress:
+        progress(len(completed), total_events, "Ready")
+
+    def stage(label, operation, *args, **kwargs):
+        if progress:
+            progress(position, total_events, label)
+        for attempt in range(retries + 1):
+            try:
+                return operation(*args, **kwargs)
+            except (ValueError, TypeError, KeyError, FileNotFoundError):
+                raise
+            except Exception as exc:
+                if attempt == retries:
+                    raise
+                delay = min(2**attempt, 30)
+                message = f"{label} retry {attempt + 1}/{retries}"
+                print(
+                    f"Event {position + 1} {message} in {delay}s ({type(exc).__name__})", flush=True
+                )
+                if progress:
+                    progress(position, total_events, message)
+                time.sleep(delay)
+
     predictions = run / "predictions.jsonl"
     rewards = []
     qa_rewards = []
@@ -231,8 +258,14 @@ def run_stream(
                     stream_started -= answer["elapsed_s"]
                     print(f"Restored prediction: {event['qa_id']}", flush=True)
                 else:
-                    cli = run_claude(None, question=question, memory=recall(question), **config)
-                    check_result(cli)
+                    context = stage("QA search", recall, question)
+
+                    def answer_qa():
+                        result = run_claude(None, question=question, memory=context, **config)
+                        check_result(result)
+                        return result
+
+                    cli = stage("QA answer", answer_qa)
                     record.update(qa_id=event["qa_id"], cli=cli)
                     if resume_dir is not None and judge:
                         answer = dict(
@@ -243,7 +276,7 @@ def run_stream(
                 print(json.dumps(prediction, ensure_ascii=False), file=answers, flush=True)
                 if grade:
                     grading_started = time.monotonic()
-                    row = grade(prediction, usage=grading)
+                    row = stage("QA judge", grade, prediction, usage=grading)
                     record["judge_elapsed_s"] = round(time.monotonic() - grading_started, 6)
                     record["reward"] = row["llm_score"]
                 messages = [
@@ -251,7 +284,9 @@ def run_stream(
                     {"role": "assistant", "content": cli["result"]},
                 ]
             elif kind == "execution":
-                path = run_episode(
+                path = stage(
+                    f"{task} #{event['index']}",
+                    run_episode,
                     controller,
                     event["index"],
                     run / "traces",
@@ -296,7 +331,7 @@ def run_stream(
                 rewards.append(record["reward"])
             observation = MemoryEvent(position, task, kind, messages, feedback=record.get("reward"))
             before = time.monotonic()
-            bank.update(observation, usage=update)
+            stage(f"{kind} write", bank.update, observation, usage=update)
             record["update_elapsed_s"] = round(time.monotonic() - before, 6)
             record["written"] = (
                 bool(update.actual_writes) if update.actual_writes is not None else None
@@ -319,6 +354,8 @@ def run_stream(
                 )
             costs.append({"kind": kind, "cost": record["cost"]})
             print(json.dumps(record, ensure_ascii=False), file=log, flush=True)
+            if progress:
+                progress(position + 1, total_events, "Saved")
 
         wall_elapsed = time.monotonic() - stream_started
     report = summarize(costs)
@@ -355,7 +392,10 @@ def main():
     parser.add_argument("--judge", action="store_true", help="Grade each QA before the next event")
     parser.add_argument("--tokenizer", type=Path, help="Local tokenizer.json for memory payloads")
     parser.add_argument("--resume-dir", type=Path, help="Fixed directory for a resumable run")
+    parser.add_argument("--retries", type=int, default=5, help="Extra attempts per failed stage")
     args = parser.parse_args()
+    if args.retries < 0:
+        parser.error("--retries must be nonnegative")
     run_stream(
         args.manifest,
         args.output,
@@ -370,6 +410,7 @@ def main():
         memory_tokens=args.memory_tokens,
         embedding_backend=args.embedding_backend,
         resume_dir=args.resume_dir,
+        retries=args.retries,
     )
 
 

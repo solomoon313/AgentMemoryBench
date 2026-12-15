@@ -43,7 +43,7 @@ class RetrievalMemory:
         from openai import OpenAI
 
         key = "local" if self.backend == "local" else os.environ["SILICONFLOW_API_KEY"]
-        return OpenAI(base_url=ENDPOINTS[self.backend], api_key=key, timeout=60)
+        return OpenAI(base_url=ENDPOINTS[self.backend], api_key=key, timeout=60, max_retries=0)
 
     def embed(self, texts: list[str], usage: MemoryUsage) -> list[list[float]]:
         vectors = []
