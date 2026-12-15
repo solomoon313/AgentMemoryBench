@@ -253,6 +253,18 @@ downtime and discarded attempts. For one standalone B0 stream, pass
 
 ### OS sample 55 on DSW
 
+For new runs, stop the batch and run `bash scripts/upgrade_os.sh` from the
+checkout. This builds `agentmemorybench/os:1.1` from local 1.0, fixes sample
+55 and frames persistent Bash output with per-command markers. It keeps
+1.0, saves a separate OS archive on OSS, updates the deployment scripts and
+recreates only the OS worker. The verification opens sample 55 without
+calling a model. Use `bash scripts/upgrade_os.sh rollback` to restore the
+previous configuration. Reapply the standalone sample fix after rollback.
+Keep 1.0 and 1.1 results separate. The Bash wrapper preserves directories
+and variables but changes the value of `$?` seen across commands.
+
+#### Legacy OS 1.0 only
+
 On the original DSW image, sudo is absent and the package lists are empty.
 The unconditional removal command in sample 55 exits with code 100 before
 the worker emits a prompt. With the batch stopped and no active sessions,
