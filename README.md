@@ -241,6 +241,18 @@ Resumed totals cover completed events and any reused answer, excluding
 downtime and discarded attempts. For one standalone B0 stream, pass
 `--resume-dir PATH` to `agentmemorybench.runner` to enable the same checkpoints.
 
+### OS sample 55 on DSW
+
+On the original DSW image, sudo is absent and the package lists are empty.
+The unconditional removal command in sample 55 exits with code 100 before
+the worker emits a prompt. With the batch stopped and no active sessions,
+run `python -m scripts.fix_os55` from the checkout. This backs up the task
+file inside the OS worker, changes only that sample's setup to require an
+absent sudo executable, and restarts only the OS worker. The task description
+and evaluator are unchanged. The probe opens and cancels sample 55 without
+asking the model for an answer. Repeat after recreating the worker from
+the original image. Use the same fix for every baseline and seed.
+
 ### Compare StreamICL and Chunk-level RAG
 
 With the Qwen service running, start one local [BGE-M3](https://huggingface.co/BAAI/bge-m3)

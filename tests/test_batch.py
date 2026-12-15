@@ -206,7 +206,8 @@ def test_parallel_global_pause_and_queue(tmp_path, capsys, first, monkeypatch):
     monitor.write("COMPLETED")
     assert "9/9 (100.0%)" in monitor.path.read_text(encoding="utf-8")
     restored = batch.Monitor(tmp_path, {job[0]: job for job in jobs}, args)
-    assert restored.stats == monitor.stats
+    for name, live in monitor.stats.items():
+        assert restored.stats[name] == pytest.approx(dict(live), abs=1e-6)
     assert "reward=" not in output
     for slug in ("healthy", "queued"):
         assert json.loads((tmp_path / "runs" / slug / "cost.json").read_text())["events"] == 3

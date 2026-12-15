@@ -1,6 +1,7 @@
 """Synchronous HTTP client for the AgentRL controller."""
 
 import json
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from http.client import HTTPResponse
@@ -54,14 +55,27 @@ class Controller:
             if not sid:
                 raise ValueError("/start_sample did not return a session_id header")
             session = Session(self, sid, task, index)
+            failure = None
             try:
                 session.initial = json.load(response)
-                if not isinstance(session.initial.get("messages"), list):
-                    raise ValueError(f"Missing initial messages for {task}[{index}]")
+                messages = session.initial.get("messages")
+                if not isinstance(messages, list) or not messages:
+                    raise ValueError(
+                        f"Missing initial messages for {task}[{index}] (session {sid}). "
+                        "Check the worker initialization logs."
+                    )
                 yield session
+            except BaseException as exc:
+                failure = exc
+                raise
             finally:
                 if not session.closed:
-                    self.cancel(sid)
+                    try:
+                        self.cancel(sid)
+                    except (RuntimeError, OSError) as cleanup:
+                        if failure is None:
+                            raise
+                        logging.warning("Cleanup of session %s also failed: %s", sid, cleanup)
                     session.closed = True
 
     def interact(self, sid: str, message: dict) -> dict:

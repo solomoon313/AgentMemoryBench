@@ -198,6 +198,38 @@ def test_wrong_reward_preserves_trace(api, tmp_path):
     assert "reward 0" in trace["error"]
 
 
+def test_os55_patch_preserves_task_and_grader():
+    from scripts.fix_os55 import QUESTION, SETUP, patch
+
+    task = dict(
+        description=QUESTION,
+        create={"init": {"code": "apt remove sudo"}},
+        evaluation={"check": "original"},
+    )
+    rows = [dict(description="other"), task]
+    changed = patch(json.dumps(rows))
+    task["create"]["init"]["code"] = SETUP
+    assert json.loads(changed) == rows
+    assert patch(changed) == changed
+    with pytest.raises(ValueError):
+        patch(changed.replace(QUESTION, "other"))
+
+
+def test_os_init_error_survives_missing_session_on_cancel(api, caplog):
+    controller, requests, replies = api
+    replies.extend(
+        [
+            (200, {"messages": [], "tools": []}, "282"),
+            (400, {"message": "session not found"}, None),
+        ]
+    )
+    with pytest.raises(ValueError, match=r"Missing initial messages for os-std\[55\]"):
+        with controller.start_sample("os-std", 55):
+            pytest.fail("An empty worker response must not reach the agent")
+    assert requests[-1][1] == "/api/cancel"
+    assert "session not found" in caplog.text
+
+
 def test_transport_error_keeps_the_attempted_action(api, tmp_path):
     controller, requests, replies = api
     replies.extend(
