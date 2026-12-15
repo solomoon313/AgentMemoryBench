@@ -15,7 +15,7 @@ from .environments.controller import DEFAULT_URL
 from .environments.session import tool_observations
 from .evaluation.efficiency import event_cost, summarize
 from .evaluation.locomo import MODEL as JUDGE_MODEL
-from .evaluation.locomo import online_judge, siliconflow_api_key
+from .evaluation.locomo import JudgePaused, online_judge, siliconflow_api_key
 from .memories import retrieval
 from .memories.base import Memory, MemoryEvent, MemoryItem, MemoryQuery, MemoryUsage
 from .memories.chunk_rag.memory import CHUNK_TOKENS, ChunkRAG
@@ -90,6 +90,7 @@ def run_stream(
     resume_dir: Path | None = None,
     retries: int = 0,
     progress: Callable[[int, int, str], None] | None = None,
+    judge_pause=None,
 ) -> Path:
     if memory not in MEMORIES:
         raise ValueError(f"Unknown memory method {memory!r}. Available: {MEMORIES}")
@@ -166,8 +167,14 @@ def run_stream(
         if progress:
             progress(position, total_events, label)
         for attempt in range(retries + 1):
+            if label == "QA judge" and judge_pause is not None and judge_pause.get("reason"):
+                raise JudgePaused(judge_pause["reason"])
             try:
                 return operation(*args, **kwargs)
+            except JudgePaused as exc:
+                if judge_pause is not None:
+                    judge_pause.setdefault("reason", str(exc))
+                raise
             except (ValueError, TypeError, KeyError, FileNotFoundError):
                 raise
             except Exception as exc:
@@ -214,6 +221,8 @@ def run_stream(
         for position, event in enumerate(plan["events"]):
             if position < len(completed):
                 continue
+            if judge_pause is not None and judge_pause.get("reason"):
+                raise JudgePaused(judge_pause["reason"])
             kind = event["kind"]
             task = event.get("task", "locomo")
             record = {"position": position, "kind": kind, "read_positions": []}

@@ -67,6 +67,7 @@ def run_one(
     memory_tokens: int = DEFAULT_BUDGET,
     embedding_backend: str = "local",
     updates=None,
+    judge_pause=None,
 ) -> tuple[str, bool]:
     name = slug if memory == "none" else f"{memory}/{slug}"
     run = root / "runs" / name
@@ -96,6 +97,7 @@ def run_one(
                 resume_dir=run,
                 retries=retries,
                 progress=progress,
+                judge_pause=judge_pause,
             )
             status = "complete"
         except Exception as exc:
@@ -119,16 +121,12 @@ def run_parallel(worker, pending, jobs, plain):
     with ctx.Manager() as manager, ctx.Pool(count) as pool:
         updates = manager.Queue()
 
-        def finish(_):
-            updates.put(None)
-
-        results = pool.starmap_async(
-            partial(worker, updates=updates),
-            pending,
-            chunksize=1,
-            callback=finish,
-            error_callback=finish,
-        )
+        judge_pause = manager.dict()
+        worker = partial(worker, updates=updates, judge_pause=judge_pause)
+        # Submit only occupied slots so a judge outage leaves queued streams untouched.
+        results = [
+            pool.apply_async(worker, job, error_callback=updates.put) for job in pending[:count]
+        ]
         display = Progress(
             TextColumn("{task.description}", style="bold cyan", table_column=Column(no_wrap=True)),
             BarColumn(bar_width=None, table_column=Column(ratio=1, min_width=6)),
@@ -146,7 +144,11 @@ def run_parallel(worker, pending, jobs, plain):
             free = [display.add_task("Idle", total=1, phase="", start=False) for _ in range(count)]
             active = {}
             paused = 0
-            while (update := updates.get()) is not None:
+            finished = 0
+            while finished < len(results):
+                update = updates.get()
+                if isinstance(update, BaseException):
+                    raise update
                 name, done, total, phase, status = update
                 if name not in active:
                     active[name] = free.pop(0)
@@ -154,10 +156,17 @@ def run_parallel(worker, pending, jobs, plain):
                 slot = active[name]
                 display.update(slot, completed=done, total=max(1, total), phase=phase)
                 if status != "running":
+                    finished += 1
                     free.append(active.pop(name))
                     paused += status == "paused"
                     display.update(overall, advance=1, phase=f"{paused} paused")
                     display.update(slot, phase=status, visible=status == "complete")
+                    if len(results) < len(pending) and not judge_pause.get("reason"):
+                        results.append(
+                            pool.apply_async(
+                                worker, pending[len(results)], error_callback=updates.put
+                            )
+                        )
                 if status == "paused":
                     message = f"PAUSED  {name}  {done}/{total}  {phase}  |  --resume {name}"
                     display.console.print(message, style="bold yellow", markup=False)
@@ -168,7 +177,12 @@ def run_parallel(worker, pending, jobs, plain):
                         f"{name}  {done}/{total}  {phase if status == 'running' else status}",
                         flush=True,
                     )
-        return results.get()
+        if reason := judge_pause.get("reason"):
+            print(
+                f"Judge paused | {reason} | {paused} paused, {len(pending) - len(results)} not started"
+            )
+            print("Restore judge access, unset SILICONFLOW_API_KEY and repeat the batch command.")
+        return [result.get() for result in results]
 
 
 def report(root: Path, streams: list[str]):

@@ -187,6 +187,16 @@ the event normally. Invalid settings or data can stop a stream immediately.
 When one stream pauses, its slot takes the next queued stream. After all
 scheduled work finishes, the launcher exits nonzero if any of it paused.
 
+An authentication or balance error from the shared SiliconFlow judge pauses
+the entire batch immediately, without spending the five retries. The scheduler
+stops launching streams. Active streams can finish their current episode or
+memory write. QA predictions are saved before grading. Already-issued requests
+can still finish. A generic 403, rate limit or network failure uses the normal
+per-stage retry budget. Once the batch exits, restore account access, run
+`unset SILICONFLOW_API_KEY` and repeat the same command with the same output
+directory. Enter the authorized key at the hidden prompt. The pause only
+applies to this invocation.
+
 Repeat the command to continue all unfinished streams. To resume just one,
 append the printed `--resume` option to the original command. For example,
 

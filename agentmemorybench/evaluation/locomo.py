@@ -15,6 +15,10 @@ BASE_URL = "https://api.siliconflow.cn/v1"
 MODEL = "Qwen/Qwen3-14B"
 
 
+class JudgePaused(RuntimeError):
+    """The shared judge account needs attention before grading can continue."""
+
+
 def judge_api_key() -> str:
     if not (SRC / "evaluate.py").is_file():
         raise SystemExit("Run bash scripts/setup_judge.sh first.")
@@ -66,6 +70,31 @@ def online_judge(questions: Path):
     # failure back to the stream instead of nesting two retry loops.
     def defer_retry(state):
         cause = state.outcome.exception()
+        status = getattr(cause, "status_code", None)
+        if status == 401:
+            raise JudgePaused("SiliconFlow rejected the judge API key") from cause
+        if status in (400, 402, 403):
+            message = str(cause).lower()
+            if (
+                status == 402
+                or str(getattr(cause, "code", "")) == "30001"
+                or any(
+                    s in message
+                    for s in ("insufficient balance", "balance is insufficient", "余额不足")
+                )
+            ):
+                raise JudgePaused("Insufficient SiliconFlow judge balance") from cause
+            if any(
+                s in message
+                for s in (
+                    "invalid api key",
+                    "api key expired",
+                    "invalid token",
+                    "密钥无效",
+                    "密钥已过期",
+                )
+            ):
+                raise JudgePaused("SiliconFlow rejected the judge API key") from cause
         raise RuntimeError(
             f"LoCoMo judge request failed ({type(cause).__name__}): {cause}"
         ) from cause

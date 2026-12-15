@@ -112,7 +112,7 @@ def test_judge_stops_at_six_and_resumes_saved_answer(api, tmp_path, monkeypatch)
     (plan / "questions.jsonl").write_text("\n".join(map(json.dumps, refs)))
     args = dict(root=tmp_path, url="unused", model="local", retries=5)
     for attempt in (1, 2):
-        replies.extend([(503, dict(error="Offline"), None)] * 6)
+        replies.extend([(503 if attempt == 1 else 429, dict(error="Offline"), None)] * 6)
         assert batch.run_one("db", **args) == ("db", False)
         assert len(requests) == attempt * 6 and answers == ["Which color?"]
         assert not (tmp_path / "runs/db/cost.json").exists()
@@ -121,3 +121,30 @@ def test_judge_stops_at_six_and_resumes_saved_answer(api, tmp_path, monkeypatch)
     assert batch.run_one("db", **args) == ("db", True)
     assert len(requests) == 13 and answers == ["Which color?", "Next?"]
     assert json.loads((tmp_path / "runs/db/cost.json").read_text())["qa_correct"] == 2
+
+
+@pytest.mark.skipif(not (locomo.SRC / "evaluate.py").exists(), reason="Run scripts/setup_judge.sh")
+@pytest.mark.parametrize(
+    "status,body,reason",
+    [
+        (401, {"message": "Unauthorized"}, "key"),
+        (402, {"message": "Payment required"}, "balance"),
+        (403, {"code": 30001, "message": "No credits"}, "balance"),
+        (403, {"message": "Invalid API key"}, "key"),
+        (403, {"message": "Model permission denied"}, None),
+    ],
+)
+def test_judge_account_errors(api, tmp_path, monkeypatch, status, body, reason):
+    controller, requests, replies = api
+    monkeypatch.setattr(locomo, "BASE_URL", controller.base_url)
+    monkeypatch.setenv("SILICONFLOW_API_KEY", "local-test")
+    replies.append((status, body, None))
+    refs = tmp_path / "questions.jsonl"
+    refs.write_text(json.dumps(dict(qa_id="one", question="Colour?", answer=["blue"])))
+    with locomo.online_judge(refs) as grade:
+        with pytest.raises(RuntimeError) as error:
+            grade(dict(qa_id="one", predicted_answer="navy"))
+    assert isinstance(error.value, locomo.JudgePaused) == bool(reason)
+    if reason:
+        assert reason in str(error.value)
+    assert len(requests) == 1

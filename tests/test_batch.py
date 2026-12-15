@@ -1,6 +1,7 @@
 import csv
 import json
 import sys
+from time import sleep
 from contextlib import nullcontext
 from functools import partial
 from unittest.mock import patch
@@ -120,14 +121,26 @@ def test_retry_pending_grading_and_rebuild_logs(tmp_path, monkeypatch):
         runner.run_stream(manifest, tmp_path, None, **args)
 
 
-def offline_worker(slug, memory, *, root, updates):
+def offline_worker(slug, memory, *, root, updates, judge_pause):
     # Spawned processes exercise real checkpoints and progress messages without a model.
     def answer(session, *, question, **kwargs):
+        if slug == "inflight":
+            judge_pause["answering"] = True
+            for _ in range(500):
+                if judge_pause.get("reason"):
+                    break
+                sleep(0.02)
         if slug == "broken" and question == "second":
             return dict(result="API Error: 503", is_error=True, exit_code=1)
         return dict(result="ok", is_error=False, exit_code=0)
 
     def grade(prediction, *, usage):
+        if slug == "empty":
+            for _ in range(500):
+                if judge_pause.get("answering"):
+                    raise runner.JudgePaused("Insufficient SiliconFlow judge balance")
+                sleep(0.02)
+            raise AssertionError("Peer never started answering")
         return dict(llm_score=1)
 
     with (
@@ -136,12 +149,21 @@ def offline_worker(slug, memory, *, root, updates):
         patch.object(runner.time, "sleep", lambda _: None),
     ):
         return batch.run_one(
-            slug, memory, root=root, model="test", url="local", retries=5, updates=updates
+            slug,
+            memory,
+            root=root,
+            model="test",
+            url="local",
+            retries=5,
+            updates=updates,
+            judge_pause=judge_pause,
         )
 
 
-def test_parallel_failure_isolated_and_later_work_runs(tmp_path, capsys):
-    jobs = [(slug, "none") for slug in ("broken", "healthy", "queued")]
+@pytest.mark.parametrize("first", ["broken", "empty"])
+def test_parallel_failure_isolated_and_later_work_runs(tmp_path, capsys, first):
+    second = "inflight" if first == "empty" else "healthy"
+    jobs = [(slug, "none") for slug in (first, second, "queued")]
     for slug, _ in jobs:
         plan = tmp_path / "plans" / slug
         plan.mkdir(parents=True)
@@ -151,8 +173,17 @@ def test_parallel_failure_isolated_and_later_work_runs(tmp_path, capsys):
         )
         (plan / "questions.jsonl").write_text("")
     results = batch.run_parallel(partial(offline_worker, root=tmp_path), jobs, jobs=2, plain=True)
-    assert results == [("broken", False), ("healthy", True), ("queued", True)]
     output = capsys.readouterr().out
+    if first == "empty":
+        assert results == [("empty", False), ("inflight", False)]
+        assert "1 not started" in output and "retry" not in output
+        assert not (tmp_path / "runs/queued").exists()
+        for slug in ("empty", "inflight"):
+            saved = tmp_path / "runs" / slug / "checkpoints"
+            assert (saved / "000000.answer.json").exists()
+            assert not list(saved.glob("*.done.json"))
+        return
+    assert results == [("broken", False), ("healthy", True), ("queued", True)]
     assert "retry 5/5" in output and "--resume broken" in output
     assert "reward=" not in output
     interrupted = tmp_path / "runs/broken"
