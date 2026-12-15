@@ -193,8 +193,13 @@ def run_stream(
                     raise
                 delay = min(2**attempt, 30)
                 message = f"{label} retry {attempt + 1}/{retries}"
+                detail = str(exc).splitlines()[0] if str(exc) else ""
+                for key in ("SILICONFLOW_API_KEY", "ANTHROPIC_API_KEY"):
+                    if secret := os.getenv(key):
+                        detail = detail.replace(secret, "[redacted]")
                 print(
-                    f"Event {position + 1} {message} in {delay}s ({type(exc).__name__})", flush=True
+                    f"Event {position + 1} {message} in {delay}s ({type(exc).__name__}): {detail[:250]}",
+                    flush=True,
                 )
                 if progress:
                     progress(position, total_events, message)

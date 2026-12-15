@@ -110,6 +110,7 @@ def test_retry_pending_grading_and_rebuild_logs(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "online_judge", lambda _, **kwargs: nullcontext(grade))
     assert batch.run_one(slug, root=tmp_path, url="local", model="test", retries=1) == (slug, True)
     run = tmp_path / "runs" / slug
+    assert "interrupted" in next(run.glob("run-*.log")).read_text(encoding="utf-8")
     args = dict(model="test", memory="none", judge=True, resume_dir=run)
     assert runner.run_stream(manifest, tmp_path, None, **args) == run
     assert calls == ["first", "a", 3, "second", "b", "b"]
