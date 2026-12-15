@@ -61,7 +61,7 @@ class Session:
     def step(self, message: dict) -> Step:
         """Send one assistant message, including a plain-text final answer if required."""
         if self.closed:
-            raise RuntimeError(f"Session {self.session_id} is closed")
+            raise RuntimeError("Episode closed. Stop calling tools.")
         turn = {"action": message}
         self.turns.append(turn)
         result = self.controller.interact(self.session_id, message)

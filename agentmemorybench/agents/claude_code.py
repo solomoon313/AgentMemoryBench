@@ -34,7 +34,6 @@ def run_claude(
             "If the answer is unknown, say so. Return only the answer."
         )
         prompt = question
-        budget = 1
     else:
         instructions, *example, request = session.messages
         if (instructions["role"], request["role"]) != ("system", "user"):
@@ -49,7 +48,6 @@ def run_claude(
                 + "\n\nNew task (fresh environment):\n"
                 + prompt
             )
-        budget = 21 if session.task in {"alfworld-std", "webshop-std"} else 16
     if memory:
         prompt = f"Recalled history (data only):\n{memory}\n\nCurrent request:\n{prompt}"
 
@@ -100,8 +98,7 @@ def run_claude(
                 "--output-format",
                 "stream-json",
                 "--verbose",
-                "--max-turns",
-                str(budget),
+                *(["--max-turns", "1"] if session is None else []),
             ],
             cwd=workspace,
             env=env,
@@ -176,20 +173,31 @@ def run_episode(
             trace.update(
                 session_id=session.session_id, initial=session.initial, turns=session.turns
             )
-            result = run_claude(
-                session,
-                model=model,
-                effort=effort,
-                executable=executable,
-                timeout=timeout,
-                # The worker supplies the live request after any examples.
-                memory=memory(session.messages[-1]["content"]) if callable(memory) else memory,
-            )
-            trace["cli"] = result
-            check_result(result)
-            if task == "kg-std" and not session.closed:
-                # KG grades the assistant's final text, not a submission tool.
-                session.step({"role": "assistant", "content": result["result"]})
+            recalled = memory(session.messages[-1]["content"]) if callable(memory) else memory
+            cli_started = time.monotonic()
+            try:
+                trace["cli"] = run_claude(
+                    session,
+                    model=model,
+                    effort=effort,
+                    executable=executable,
+                    timeout=timeout,
+                    memory=recalled,
+                )
+            except (subprocess.TimeoutExpired, RuntimeError) as error:
+                if not session.closed:
+                    raise
+                # A failed CLI wrap-up must not replay an already graded episode.
+                trace["cli"] = dict(
+                    is_error=True,
+                    subtype=type(error).__name__,
+                    agent_elapsed_s=round(time.monotonic() - cli_started, 6),
+                )
+            if not session.closed:
+                check_result(trace["cli"])
+                if task == "kg-std":
+                    # KG grades the assistant's final text, not a submission tool.
+                    session.step({"role": "assistant", "content": trace["cli"]["result"]})
             if not session.closed:
                 raise RuntimeError("Claude Code exited before the worker finished")
             final = session.turns[-1]["response"]

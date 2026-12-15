@@ -9,7 +9,23 @@ import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-from agentmemorybench.agents.claude_code import run_episode
+from agentmemorybench.agents.claude_code import run_claude, run_episode
+
+
+def test_locomo_keeps_one_turn(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8000")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "local")
+
+    def cli(command, **kwargs):
+        assert command[command.index("--max-turns") + 1] == "1"
+        assert "--allowedTools" not in command
+        result = dict(type="result", subtype="success", is_error=False, result="bowling")
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(result))
+
+    monkeypatch.setattr(subprocess, "run", cli)
+    run_claude(
+        None, model="test", effort="medium", executable="claude", timeout=60, question="What?"
+    )
 
 
 @pytest.fixture
@@ -88,6 +104,7 @@ def test_one_cli_multiple_mcp_calls(db, monkeypatch, tmp_path):
     def cli(command, *, cwd, env, input, **kwargs):
         calls.append(cwd)
         assert command[1] == "-p" and "--no-session-persistence" in command
+        assert "--max-turns" not in command
         assert command[command.index("--tools") + 1] == ""
         assert command[command.index("--effort") + 1] == "xhigh"
         assert input == "Question" and not list(cwd.iterdir())
@@ -112,15 +129,15 @@ def test_one_cli_multiple_mcp_calls(db, monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "task,tool,key,value,status,budget",
+    "task,tool,key,value,status",
     [
-        ("os-std", "answer_action", "answer", "42", "completed", "16"),
-        ("webshop-std", "click_action", "value", "Buy Now", "completed", "21"),
-        ("alfworld-std", "take_action", "action", "look", "task limit reached", "21"),
-        ("kg-std", "get_relations", "variable", "entity", "completed", "16"),
+        ("os-std", "answer_action", "answer", "42", "completed"),
+        ("webshop-std", "click_action", "value", "Buy Now", "completed"),
+        ("alfworld-std", "take_action", "action", "look", "task limit reached"),
+        ("kg-std", "get_relations", "variable", "entity", "completed"),
     ],
 )
-def test_worker_episode(api, monkeypatch, tmp_path, task, tool, key, value, status, budget):
+def test_worker_episode(api, monkeypatch, tmp_path, task, tool, key, value, status):
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8000")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-secret")
     controller, requests, replies = api
@@ -159,7 +176,7 @@ def test_worker_episode(api, monkeypatch, tmp_path, task, tool, key, value, stat
                     assert out.content[0].text == "Result #0"
 
     def cli(command, *, input, **kwargs):
-        assert command[command.index("--max-turns") + 1] == budget
+        assert "--max-turns" not in command
         assert command[command.index("--allowedTools") + 1] == f"mcp__amb__{tool}"
         assert input.endswith("Live question")
         if task == "kg-std":
@@ -191,6 +208,44 @@ def test_worker_episode(api, monkeypatch, tmp_path, task, tool, key, value, stat
     assert len(trace["turns"]) == (2 if task == "kg-std" else 1)
     if task == "kg-std":
         assert requests[-1][3]["messages"] == [{"role": "assistant", "content": "Final Answer: #0"}]
+
+
+@pytest.mark.parametrize("wrap_up", ["timeout", "error", "success"])
+def test_worker_closes_at_five_even_if_cli_keeps_calling(db, monkeypatch, tmp_path, wrap_up):
+    controller, requests, replies = db
+    for i in range(1, 5):
+        obs = dict(role="tool", content="ok", tool_call_id=f"call_37_{i}")
+        replies.append((200, dict(status="running", finish=False, reward=0, messages=[obs]), None))
+    replies.append((200, dict(status="task limit reached", finish=True, reward=0), None))
+
+    async def drive(url):
+        async with streamable_http_client(url) as (read, write, _):
+            async with ClientSession(read, write) as mcp:
+                await mcp.initialize()
+                for _ in range(5):
+                    result = await mcp.call_tool("execute_sql", {"query": "SELECT 1"})
+                    assert not result.isError
+                assert result.content[0].text == "Episode finished. Stop calling tools."
+                denied = await mcp.call_tool("commit_final_answer", {"answers": ["1"]})
+                assert denied.isError and "Stop calling tools" in denied.content[0].text
+
+    def cli(command, **kwargs):
+        config = Path(command[command.index("--mcp-config") + 1])
+        asyncio.run(drive(json.loads(config.read_text())["mcpServers"]["amb"]["url"]))
+        if wrap_up == "timeout":
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        result = dict(type="result", subtype=wrap_up, is_error=wrap_up == "error", result="Done")
+        return subprocess.CompletedProcess(
+            command, int(result["is_error"]), stdout=json.dumps(result)
+        )
+
+    monkeypatch.setattr(subprocess, "run", cli)
+    path = run_episode(controller, 0, tmp_path, model="test")
+    trace = json.loads(path.read_text(encoding="utf-8"))
+    assert trace["status"] == "task limit reached" and trace["reward"] == 0
+    assert trace["cli"]["is_error"] == (wrap_up != "success")
+    assert len(trace["turns"]) == 5
+    assert [r[1] for r in requests[3:]] == ["/api/interact"] * 5
 
 
 def test_api_error_with_success_subtype(db, monkeypatch, tmp_path):

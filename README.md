@@ -114,7 +114,16 @@ The runner explicitly sets Claude Code's reasoning effort to `medium` by default
 
 Each run uses a fresh workspace and CLI config directory. The [CLI options](https://code.claude.com/docs/en/cli-reference) disable built-in tools, auto memory, skills and session persistence, and restrict MCP to the episode server. This isolates benchmark context at the application level. The worker containers provide the task environments.
 
-The CLI allows 21 turns for ALFWorld and WebShop, 16 for the other tasks, and 600 seconds by default (`--timeout`). The workers enforce their own action limits. The JSON trace includes the initial task, actions, worker responses, native score, elapsed time, CLI version, reported model, tools and usage when available. Terminal grading data stays on the evaluator side. Keep raw traces out of agent memory.
+The five execution domains use the worker's native step limit. Only LoCoMo QA
+sets `--max-turns 1`. The CLI timeout defaults to 600 seconds (`--timeout`).
+Each environment tool call sends one `/interact` request. KG also submits
+the final text as a step if its worker is still open. Once the worker returns
+`finish: true`, any subsequent tool call is rejected locally before it can
+reach the worker or increment the step count. Claude Code can still produce
+a closing message. A CLI error or timeout during that wrap-up is logged in
+`cli` and leaves the terminal worker score intact.
+
+The JSON trace includes the initial task, actions, worker responses, native score, elapsed time, CLI version, reported model, tools and usage when available. Terminal grading data stays on the evaluator side. Keep raw traces out of agent memory.
 
 Read both `status` and `reward`. A completed submission can earn 0. A task limit, invalid action or failed agent validation is recorded as a model outcome. Infrastructure errors and a CLI exit with an unfinished episode raise an exception.
 
