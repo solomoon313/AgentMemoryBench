@@ -185,6 +185,59 @@ def test_embedding_outage_resumes_after_grade(tokenizer, tmp_path, monkeypatch, 
         runner.run_stream(manifest, tmp_path, None, memory_tokens=100, **settings)
 
 
+@pytest.mark.parametrize("reward", [0, 1])
+def test_resume_terminal_trace_before_memory_update(tokenizer, tmp_path, monkeypatch, reward):
+    path, _ = tokenizer
+    task = "alfworld-std"
+    plan = tmp_path / "manifest.json"
+    events = [
+        dict(kind="session", session=1, text="a previous session"),
+        dict(kind="execution", task=task, index=53),
+    ]
+    plan.write_text(json.dumps(dict(task="alfworld", history=6, seed=1, events=events)))
+    root = tmp_path / "run"
+
+    def interrupted(*args, **kwargs):
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(runner, "run_episode", interrupted)
+    monkeypatch.setattr(RetrievalMemory, "embed", lambda self, texts, usage: [[1]] * len(texts))
+    settings = dict(memory="streamicl", tokenizer=path, model="test", resume_dir=root)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        runner.run_stream(plan, tmp_path, None, **settings)
+    (root / "traces").mkdir()
+
+    def action(name):
+        return dict(role="assistant", tool_calls=[dict(function=dict(name=name, arguments="{}"))])
+
+    trace = dict(
+        initial=dict(messages=[dict(role="user", content="task")]),
+        model="test",
+        task=task,
+        index=53,
+        elapsed_s=5,
+        cli=dict(result="Done"),
+        turns=[
+            dict(action=action("unanswered")),
+            dict(
+                action=action("last"), response=dict(status="completed", reward=reward, finish=True)
+            ),
+        ],
+        status="completed",
+        reward=reward,
+    )
+    (root / "traces/alfworld-std-53-100.json").write_text(json.dumps(trace))
+    runner.run_stream(plan, tmp_path, None, **settings)
+    saved = json.loads((root / "checkpoints/000001.done.json").read_text())
+    record = saved["record"]
+    assert record["restored_terminal_trace"] and record["missing_response_steps"] == [1]
+    assert record["reward"] == reward and record["read_positions"] == [0]
+    assert len(saved["entries"]) == reward
+    if reward:
+        assert "unanswered" not in saved["entries"][0]["content"]
+        assert "last" in saved["entries"][0]["content"]
+
+
 def test_pair_reuses_b0_without_controller(tmp_path, monkeypatch):
     source = tmp_path / "b0" / "smoke"
     slug = "db/seed-1/locomo-6"

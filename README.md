@@ -241,8 +241,14 @@ Keep the stream's `checkpoints/` directory. Completed events (including zero
 rewards) restore in order. StreamICL and Chunk-level RAG restore stored text,
 vectors, positions and chunk IDs from each `*.done.json`. A saved
 `*.answer.json` resumes at grading. A scored retrieval event with
-`*.ready.json` resumes at memory update. An unfinished Docker episode starts
-again from its original sample ID in a fresh session. The next event waits
+`*.ready.json` resumes at memory update. If the first unfinished event already
+has one matching, successfully returned terminal worker trace, resume reuses
+its reward and CLI usage. It reconstructs retrieval metadata from the prior
+index, marks `restored_terminal_trace`, and leaves original search latency
+unknown. Unanswered calls stay in the trace and count as attempts. Their
+one-based positions appear in `missing_response_steps` and they are excluded
+from memory. An unfinished Docker episode starts again from its original
+sample ID in a fresh session. The next event waits
 until the current one completes.
 
 At batch end, `summary.csv` lists one row per stream. Only streams with

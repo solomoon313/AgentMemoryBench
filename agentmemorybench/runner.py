@@ -314,17 +314,49 @@ def run_stream(
                     {"role": "assistant", "content": cli["result"]},
                 ]
             elif kind == "execution":
-                path = stage(
-                    f"{task} #{event['index']}",
-                    run_episode,
-                    controller,
-                    event["index"],
-                    run / "traces",
-                    task=task,
-                    memory=recall,
-                    **config,
-                )
-                trace = json.loads(path.read_text(encoding="utf-8"))
+                # A worker can finish before the runner saves its memory-update checkpoint.
+                # Only look at the first unfinished event in this verified stream.
+                trace = None
+                if resume_dir is not None and position == len(completed):
+                    for candidate in (run / "traces").glob(f"{task}-{event['index']}-*.json"):
+                        previous = json.loads(candidate.read_text(encoding="utf-8"))
+                        if "error" in previous or not previous.get("turns"):
+                            continue
+                        last = previous["turns"][-1].get("response", {})
+                        if not last.get("finish"):
+                            continue
+                        if (
+                            trace is not None
+                            or previous["task"] != task
+                            or previous["index"] != event["index"]
+                            or previous["model"] != model
+                            or previous["status"] != last["status"]
+                            or previous["reward"] != last["reward"]
+                        ):
+                            raise ValueError(
+                                f"Ambiguous or inconsistent terminal trace: {candidate}"
+                            )
+                        path, trace = candidate, previous
+                if trace is None:
+                    path = stage(
+                        f"{task} #{event['index']}",
+                        run_episode,
+                        controller,
+                        event["index"],
+                        run / "traces",
+                        task=task,
+                        memory=recall,
+                        **config,
+                    )
+                    trace = json.loads(path.read_text(encoding="utf-8"))
+                else:
+                    print(f"Restored terminal trace: {path.name}", flush=True)
+                    record["restored_terminal_trace"] = True
+                    started -= trace["elapsed_s"]
+                    stream_started -= trace["elapsed_s"]
+                    # Reconstruct recall metadata from the pre-event index. No agent or worker call.
+                    stage("Recover search", recall, trace["initial"]["messages"][-1]["content"])
+                    record["search_elapsed_s"] = None
                 cli = trace["cli"]
                 record.update(
                     task=task,
@@ -335,7 +367,12 @@ def run_stream(
                     actions=len(trace["turns"]),
                 )
                 messages = [trace["initial"]["messages"][-1]]
-                for turn in trace["turns"]:
+                for step, turn in enumerate(trace["turns"], 1):
+                    # MCP can recover from a failed request and still reach a valid terminal
+                    # score. Keep the attempt in the raw trace, not as a completed transition.
+                    if "response" not in turn:
+                        record.setdefault("missing_response_steps", []).append(step)
+                        continue
                     messages.append(turn["action"])
                     if turn["action"].get("tool_calls"):
                         messages.extend(tool_observations(turn))

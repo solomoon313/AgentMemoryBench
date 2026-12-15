@@ -361,6 +361,55 @@ def test_alfworld_early_stop_is_checkpointed_without_retry(api, monkeypatch, tmp
     assert json.loads((run / "cost.json").read_text())["execution_successes"] == 0
 
 
+def test_terminal_reward_survives_an_unanswered_tool_call(api, monkeypatch, tmp_path):
+    controller, requests, replies = api
+    task = "alfworld-std"
+    initial = dict(
+        messages=[dict(role="user", content="Cool an object")],
+        tools=[dict(function=dict(name="take_action"))],
+    )
+    replies.extend(
+        [
+            (200, {task: {}}, None),
+            (200, [53], None),
+            (200, initial, "53"),
+            (503, dict(message="temporary failure"), None),
+            (200, dict(finish=True, status="completed", reward=1), None),
+        ]
+    )
+
+    def answer(session, **kwargs):
+        with pytest.raises(RuntimeError, match="temporary failure"):
+            session.call_tool("take_action", action="look")
+        session.call_tool("take_action", action="finish")
+        return dict(subtype="success", is_error=False, exit_code=0, result="Done")
+
+    monkeypatch.setattr("agentmemorybench.agents.claude_code.run_claude", answer)
+    plan = tmp_path / "manifest.json"
+    plan.write_text(
+        json.dumps(
+            dict(
+                task="alfworld",
+                history=6,
+                seed=1,
+                events=[dict(kind="execution", task=task, index=53)],
+            )
+        )
+    )
+    run = run_stream(
+        plan,
+        tmp_path,
+        controller,
+        model="test",
+        memory="none",
+        retries=5,
+        resume_dir=tmp_path / "run",
+    )
+    record = json.loads((run / "checkpoints/000000.done.json").read_text())["record"]
+    assert record["reward"] == 1 and record["missing_response_steps"] == [1]
+    assert sum(r[1] == "/api/start_sample" for r in requests) == 1
+
+
 def test_missing_worker_reply_is_still_an_error(db, monkeypatch, tmp_path):
     controller, _, replies = db
     replies.extend([(503, dict(message="worker offline"), None), (200, None, None)])
