@@ -75,7 +75,10 @@ class Controller:
                     except (RuntimeError, OSError) as cleanup:
                         if failure is None:
                             raise
-                        logging.warning("Cleanup of session %s also failed: %s", sid, cleanup)
+                        # Avoid basicConfig binding a process-wide handler to this run's stderr.
+                        logging.getLogger(__name__).warning(
+                            "Cleanup of session %s also failed: %s", sid, cleanup
+                        )
                     session.closed = True
 
     def interact(self, sid: str, message: dict) -> dict:

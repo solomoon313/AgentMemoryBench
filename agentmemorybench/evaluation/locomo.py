@@ -112,7 +112,8 @@ def online_judge(questions: Path, *, judge_slots=None, global_pause=None):
             f"LoCoMo judge request failed ({type(cause).__name__}): {cause}"
         ) from cause
 
-    judge._get_client().max_retries = 0
+    client = judge._get_client()
+    client.max_retries = 0
     judge._log_retry = defer_retry
     judge._create_completion = counted
     with closing(asyncio.new_event_loop()) as loop:
@@ -156,6 +157,9 @@ def online_judge(questions: Path, *, judge_slots=None, global_pause=None):
         finally:
             judge._create_completion = create
             loop.run_until_complete(runtime.shutdown(name))
+            # The pinned judge only calls aclose(). AsyncOpenAI exposes async close().
+            if not client.is_closed():
+                loop.run_until_complete(client.close())
 
 
 def score(questions: Path, predictions: Path, output: Path) -> None:

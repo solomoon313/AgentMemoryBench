@@ -13,6 +13,20 @@ from agentmemorybench.evaluation import locomo
 from agentmemorybench import batch, runner
 
 
+@pytest.mark.skipif(not (locomo.SRC / "evaluate.py").exists(), reason="Run scripts/setup_judge.sh")
+def test_consecutive_streams_close_online_clients(tmp_path, monkeypatch):
+    monkeypatch.setenv("SILICONFLOW_API_KEY", "local-test")
+    refs = tmp_path / "questions.jsonl"
+    refs.write_text("")
+    for _ in range(2):
+        with locomo.online_judge(refs):
+            from llm_judge import _get_judge
+
+            client = _get_judge("refined")._get_client()
+            assert not client.is_closed()
+        assert client.is_closed()
+
+
 def local_worker(slug, memory, *, root, endpoint, **options):
     with (
         patch.object(locomo, "BASE_URL", endpoint),
