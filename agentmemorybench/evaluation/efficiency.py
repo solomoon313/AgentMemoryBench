@@ -31,7 +31,11 @@ def event_cost(
         "search_elapsed_s": record.get("search_elapsed_s", 0),
         "update_elapsed_s": record["update_elapsed_s"],
         "retrieved_items": record.get("retrieved_items", 0),
+        "retrieved_tokens": record.get("retrieved_tokens", 0),
+        "injected_items": record.get("injected_items", 0),
         "injected_tokens": record.get("injected_tokens", 0),
+        "truncated_tokens": record.get("truncated_tokens", 0),
+        "truncated_searches": int(record.get("truncated", False)),
         "judge_elapsed_s": record.get("judge_elapsed_s", 0),
         **judge,
     }
@@ -85,6 +89,9 @@ def summarize(records: list[dict]) -> dict:
     return {
         "events": len(records),
         "targets": targets,
+        "truncation_rate": totals.get("truncated_searches", 0) / totals["search_calls"]
+        if totals.get("search_calls")
+        else 0,
         "total": totals,
         "per_target": {
             k: v / targets if targets and v is not None else None for k, v in totals.items()
@@ -120,7 +127,7 @@ def compare(run: Path, baseline: Path) -> dict:
     result = {"baseline": str(baseline), "memory": current["memory"]}
     for section in ("total", "per_target"):
         result[section] = {
-            key: value - b[section][key] if None not in (value, b[section][key]) else None
+            key: value - b[section][key] if None not in (value, b[section].get(key)) else None
             for key, value in a[section].items()
         }
     return result

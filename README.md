@@ -179,20 +179,34 @@ downtime and discarded attempts. For one standalone B0 stream, pass
 
 ### Compare StreamICL and Chunk-level RAG
 
-On an existing DSW checkout with Claude Code and the judge installed, activate
-the virtual environment and add the retrieval dependencies. Fresh installs
-through `scripts/setup_dsw.sh` include them.
+With the Qwen service running, start one local [BGE-M3](https://huggingface.co/BAAI/bge-m3)
+process for all streams. It loads the dense encoder directly with Transformers
+in the existing `/opt/llm-serving/qwen38-cu129` Python environment. First launch
+downloads the model files from ModelScope, checks their SHA-256 hashes and
+caches them in `/mnt/data/models/bge-m3`. Later launches reuse the cache.
 
 ```bash
+cp scripts/{bge_m3.sh,serve_bge.py} /mnt/data/llm-serving/
+bash /mnt/data/llm-serving/bge_m3.sh serve cuda:0
+```
+
+Keep that terminal open. Use `cuda:1` or `cpu` to change the device. In a
+second terminal, check the service and launch the benchmark from the checkout.
+Fresh installs via `scripts/setup_dsw.sh` already include the client dependencies.
+
+```bash
+bash /mnt/data/llm-serving/bge_m3.sh check
 source .venv/bin/activate
 python -m pip install -e '.[retrieval]' -i https://mirrors.aliyun.com/pypi/simple/
 bash scripts/run_retrieval.sh smoke --jobs 2
 ```
 
-The launcher uses the same `SILICONFLOW_API_KEY` for BAAI/bge-m3 embeddings
-and the Qwen3-14B judge. **The embedding service receives queries and history
-text, including dialogue and, for chunk retrieval, tool inputs and outputs.**
-Use only data approved for that provider. The agent runs on the local gateway.
+The default endpoint is `http://127.0.0.1:18081/v1/embeddings`. It returns
+normalized CLS vectors and counts unpadded BGE tokens. Each input must fit
+8192 BGE tokens. The Qwen3-14B judge still uses `SILICONFLOW_API_KEY`.
+Opting into `--embedding-backend siliconflow` with a fresh `--output` also
+sends retrieval queries and history to SiliconFlow, including dialogue and
+potentially tool inputs and outputs. Use only approved data.
 Use `--plan-only` for scheduling without embedding, agent or judge requests.
 
 The first launch copies the matching B0 plans from
@@ -208,21 +222,22 @@ targets per stream. Use `controlled` or `ms-all` in place of `smoke` for the ful
 | B2 `chunk-rag` | One raw passage | The same passage, split within an event at 512 agent tokens with no overlap |
 
 We adapt [Self-StreamICL](https://arxiv.org/pdf/2406.08747) to the mixed
-stream. The original keeps correct examples only. Both baselines here store
-every session, QA and execution, including unsuccessful attempts. Each item
+stream. StreamICL stores all dialogue sessions and only QA and execution
+examples with visible feedback equal to 1. It retrieves up to four examples.
+Chunk-level RAG stores every event and retrieves up to eight chunks. Each item
 has a task and event label and any visible numeric feedback. The labels are
 added after embedding. Neither method summarizes history with an LLM or
 indexes reference answers, private judge output or hidden worker results.
 
-Each query searches **all** earlier domains by cosine similarity. The top
-eight matches are packed in descending order. The final item can be cut to
-keep the joined payload within `--memory-tokens` (default 4096), including
-labels and separators. The cap is shared, but actual input lengths can differ.
-The comparison varies both the key and retrieval unit. It does not isolate
-chunk size alone.
+Each query searches **all** earlier domains by cosine similarity. The runner
+keeps the highest-ranked prefix of whole items that fits `--memory-tokens`
+(default 16384 agent tokens), including labels and separators. It cuts an
+item only when the first result alone exceeds the cap. The comparison varies
+the embedding key, retrieval unit, write policy and number of matches.
 
-Look in `/mnt/data/AgentMemoryBench/outputs/retrieval-qwen38/<suite>/`.
-`summary.csv` includes injected tokens, embedding tokens and index writes.
+Look in `/mnt/data/AgentMemoryBench/outputs/retrieval-qwen38-16k/<suite>/`.
+`summary.csv` includes retrieved and injected lengths, embedding tokens,
+index writes and the fraction of searches where the cap removed content.
 In `runs/<method>/<domain>/seed-N/locomo-N/events.jsonl`, each retrieval
 reports the source positions, similarity, zero-based chunk index (null for
 whole events) and truncation. Multiple chunks can share a source position.

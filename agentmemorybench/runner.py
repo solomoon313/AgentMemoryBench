@@ -16,14 +16,60 @@ from .evaluation.efficiency import event_cost, summarize
 from .evaluation.locomo import MODEL as JUDGE_MODEL
 from .evaluation.locomo import online_judge, siliconflow_api_key
 from .memories import retrieval
-from .memories.base import Memory, MemoryEvent, MemoryQuery, MemoryUsage
+from .memories.base import Memory, MemoryEvent, MemoryItem, MemoryQuery, MemoryUsage
 from .memories.chunk_rag.memory import CHUNK_TOKENS, ChunkRAG
 from .memories.no_memory.memory import NoMemory
 from .memories.streamicl.memory import StreamICL
 
 RETRIEVERS = {"streamicl": StreamICL, "chunk-rag": ChunkRAG}
 MEMORIES = ("none", *RETRIEVERS)
-DEFAULT_BUDGET = 4096
+DEFAULT_BUDGET = 16384
+
+
+def pack_memory(items: list[MemoryItem], encoder, budget: int, record: dict) -> str:
+    """Keep the longest ranked prefix of whole items. Only item one may be split."""
+    texts = [item.content for item in items]
+    payload = "\n\n".join(texts)
+    count = len(items)
+    raw = used = None if payload else 0
+    partial = False
+    if payload and encoder:
+        encoded = encoder.encode(payload, add_special_tokens=False)
+        raw = used = len(encoded.ids)
+        while used > budget and count > 1:
+            count -= 1
+            payload = "\n\n".join(texts[:count])
+            encoded = encoder.encode(payload, add_special_tokens=False)
+            used = len(encoded.ids)
+        if used > budget:
+            partial = True
+            end = encoded.offsets[budget][0]
+            while len(encoder.encode(payload[:end], add_special_tokens=False).ids) > budget:
+                end -= 1
+            payload = payload[:end]
+            used = len(encoder.encode(payload, add_special_tokens=False).ids)
+            count = int(bool(payload))
+    record.update(
+        retrieved_items=len(items),
+        retrieved_tokens=raw,
+        injected_items=count,
+        injected_tokens=used,
+        truncated_tokens=raw - used if raw is not None else None,
+        truncated=partial or count < len(items),
+        read_positions=[p for item in items[:count] for p in item.source_positions],
+    )
+    if items:
+        record["retrieval"] = [
+            dict(
+                positions=item.source_positions,
+                score=item.score,
+                chunk=item.chunk,
+                injected=i < count,
+                truncated=partial and i == 0,
+            )
+            for i, item in enumerate(items)
+        ]
+    return payload
 
 
 def run_stream(
@@ -39,6 +85,7 @@ def run_stream(
     judge: bool = False,
     tokenizer: Path | None = None,
     memory_tokens: int = DEFAULT_BUDGET,
+    embedding_backend: str = "local",
     resume_dir: Path | None = None,
 ) -> Path:
     if memory not in MEMORIES:
@@ -70,10 +117,13 @@ def run_stream(
     )
     bank: Memory
     if memory in RETRIEVERS:
-        bank = RETRIEVERS[memory](encoder, memory_tokens)
+        bank = RETRIEVERS[memory](encoder, embedding_backend)
         settings["retrieval"] = dict(
             embedding_model=retrieval.MODEL,
-            top_k=retrieval.TOP_K,
+            embedding_backend=embedding_backend,
+            top_k=bank.top_k,
+            write_policy="sessions_and_full_success" if memory == "streamicl" else "all",
+            truncation_policy="ranked_whole_items",
             memory_tokens=memory_tokens,
             chunk_tokens=CHUNK_TOKENS if memory == "chunk-rag" else None,
             tokenizer_sha256=sha256(tokenizer.read_bytes()).hexdigest(),
@@ -109,7 +159,7 @@ def run_stream(
     rewards = []
     qa_rewards = []
     costs = []
-    if memory in RETRIEVERS and not os.getenv("SILICONFLOW_API_KEY"):
+    if memory in RETRIEVERS and embedding_backend == "siliconflow":
         os.environ["SILICONFLOW_API_KEY"] = siliconflow_api_key()
     with (
         online_judge(questions) if judge else nullcontext() as grade,
@@ -150,26 +200,7 @@ def run_stream(
                 before = time.monotonic()
                 items = bank.search(MemoryQuery(position, task, text), usage=search)
                 record["search_elapsed_s"] = round(time.monotonic() - before, 6)
-                record["read_positions"] = [p for item in items for p in item.source_positions]
-                record["retrieved_items"] = len(items)
-                if items:
-                    record["retrieval"] = [
-                        dict(
-                            positions=item.source_positions,
-                            score=item.score,
-                            chunk=item.chunk,
-                            truncated=item.truncated,
-                        )
-                        for item in items
-                    ]
-                payload = "\n\n".join(item.content for item in items)
-                if payload:
-                    record["injected_tokens"] = (
-                        len(encoder.encode(payload, add_special_tokens=False).ids)
-                        if encoder
-                        else None
-                    )
-                return payload
+                return pack_memory(items, encoder, memory_tokens, record)
 
             # Embedding an update can fail after a target has already been scored.
             ready = checkpoints / f"{position:06d}.ready.json"
@@ -315,6 +346,7 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--memory", required=True, choices=MEMORIES)
     parser.add_argument("--memory-tokens", type=int, default=DEFAULT_BUDGET)
+    parser.add_argument("--embedding-backend", choices=retrieval.ENDPOINTS, default="local")
     parser.add_argument("--output", type=Path, default=Path("outputs/runs"))
     parser.add_argument("--url", default=DEFAULT_URL)
     parser.add_argument("--effort", default="medium")
@@ -336,6 +368,7 @@ def main():
         judge=args.judge,
         tokenizer=args.tokenizer,
         memory_tokens=args.memory_tokens,
+        embedding_backend=args.embedding_backend,
         resume_dir=args.resume_dir,
     )
 

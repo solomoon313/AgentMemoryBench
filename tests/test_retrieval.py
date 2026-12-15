@@ -36,7 +36,7 @@ def test_index_keys_feedback_and_cross_domain_recall(tokenizer):
             ),
             dict(role="tool", content="x " * 520 + "needle"),
         ],
-        feedback=0,
+        feedback=1,
     )
     keys = []
 
@@ -49,7 +49,7 @@ def test_index_keys_feedback_and_cross_domain_recall(tokenizer):
         return SimpleNamespace(data=rows[::-1], usage=SimpleNamespace(prompt_tokens=10))
 
     api = SimpleNamespace(embeddings=SimpleNamespace(create=embed))
-    whole, chunks = StreamICL(encoder, 4096), ChunkRAG(encoder, 4096)
+    whole, chunks = StreamICL(encoder), ChunkRAG(encoder)
     whole.api = chunks.api = api
     usage = MemoryUsage()
     whole.update(event, usage=usage)
@@ -60,19 +60,50 @@ def test_index_keys_feedback_and_cross_domain_recall(tokenizer):
     query = MemoryQuery(1, "locomo", "needle")
     (example,) = whole.search(query, usage=usage)
     assert 'sql({"query":"SELECT"})' in example.content and "needle" in example.content
-    assert "feedback=0" in example.content and example.chunk is None
+    assert "feedback=1" in example.content and example.chunk is None
     hits = chunks.search(query, usage=usage)
     assert [(h.chunk, h.score) for h in hits] == [(1, 1.0), (0, 0.0)]
     assert "needle" in hits[0].content and "SELECT" not in hits[0].content
-    assert all(h.source_positions == (0,) and "feedback=0" in h.content for h in hits)
+    assert all(h.source_positions == (0,) and "feedback=1" in h.content for h in hits)
     assert usage.embedding_tokens == 40
     assert not chunks.search(MemoryQuery(0, "locomo", "needle"), usage=MemoryUsage())
+
+
+def test_embedding_backend(tokenizer, monkeypatch):
+    _, encoder = tokenizer
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=SimpleNamespace))
+    monkeypatch.setenv("SILICONFLOW_API_KEY", "judge-key")
+    local = StreamICL(encoder).api
+    assert local.base_url == "http://127.0.0.1:18081/v1" and local.api_key == "local"
+    cloud = ChunkRAG(encoder, "siliconflow").api
+    assert cloud.base_url == "https://api.siliconflow.cn/v1" and cloud.api_key == "judge-key"
+
+
+def test_write_policy_and_top_k(tokenizer):
+    _, encoder = tokenizer
+    for bank, k in [(StreamICL(encoder), 4), (ChunkRAG(encoder), 8)]:
+        bank.embed = lambda texts, usage: [[1]] * len(texts)
+        for i, feedback in enumerate([0, 0.5, None, 1, 1]):
+            kind = "qa" if i in (0, 2, 3) else "execution"
+            usage = MemoryUsage()
+            bank.update(
+                MemoryEvent(i, "task", kind, [dict(content="text", role="user")], feedback),
+                usage=usage,
+            )
+            assert usage.actual_writes == int(isinstance(bank, ChunkRAG) or feedback == 1)
+        for i in range(5, 14):
+            bank.update(
+                MemoryEvent(i, "locomo", "session", [dict(content="session")]), usage=MemoryUsage()
+            )
+        hits = bank.search(MemoryQuery(14, "locomo", "query"), usage=MemoryUsage())
+        assert len(hits) == k
+        assert hits[0].source_positions == ((3,) if k == 4 else (0,))
 
 
 @pytest.mark.parametrize("method", [StreamICL, ChunkRAG])
 def test_joint_payload_limit_and_isolation(tokenizer, method):
     _, encoder = tokenizer
-    bank = method(encoder, 12)
+    bank = method(encoder)
     bank.embed = lambda texts, usage: [[1]] * len(texts)
     for i in range(3):
         bank.update(
@@ -81,10 +112,17 @@ def test_joint_payload_limit_and_isolation(tokenizer, method):
         )
     query = MemoryQuery(3, "os-std", "day")
     hits = bank.search(query, usage=MemoryUsage())
-    assert [h.truncated for h in hits] == [False, True]
-    payload = "\n\n".join(h.content for h in hits)
-    assert len(encoder.encode(payload).ids) == 12
-    assert not method(encoder, 12).search(query, usage=MemoryUsage())
+    assert len(hits) == 3
+    record = {}
+    assert runner.pack_memory(hits, encoder, 12, record) == hits[0].content
+    assert record["retrieved_tokens"] == 24 and record["injected_tokens"] == 8
+    assert record["truncated_tokens"] == 16 and record["read_positions"] == [0]
+    assert record["truncated"] and not record["retrieval"][1]["injected"]
+    assert runner.pack_memory(hits, encoder, 16, record) == "\n\n".join(h.content for h in hits[:2])
+    assert record["read_positions"] == [0, 1]
+    payload = runner.pack_memory(hits, encoder, 5, record)
+    assert len(encoder.encode(payload).ids) == 5 and record["retrieval"][0]["truncated"]
+    assert not method(encoder).search(query, usage=MemoryUsage())
 
 
 @pytest.mark.parametrize("method", ["streamicl", "chunk-rag"])
@@ -114,7 +152,7 @@ def test_embedding_outage_resumes_after_grade(tokenizer, tmp_path, monkeypatch, 
     def grade(prediction, *, usage):
         grades.append(prediction["qa_id"])
         usage["judge_calls"] = 1
-        return dict(llm_score=0, answer="secret-reference")
+        return dict(llm_score=1, answer="secret-reference")
 
     monkeypatch.setenv("SILICONFLOW_API_KEY", "private-test-key")
     monkeypatch.setattr(RetrievalMemory, "embed", embed)
@@ -128,7 +166,7 @@ def test_embedding_outage_resumes_after_grade(tokenizer, tmp_path, monkeypatch, 
     assert grades == ["a", "b"] and len(calls) == 2
     assert keys.count("dialogue fact") == 1
     assert "dialogue fact" in calls[0] and "guess" not in calls[0]
-    assert "feedback=0" in calls[1] and "guess" in calls[1]
+    assert "feedback=1" in calls[1] and "guess" in calls[1]
     assert "secret-reference" not in str(calls + keys)
     assert "private-test-key" not in (run / "manifest.json").read_text()
     records = list(map(json.loads, (run / "events.jsonl").read_text().splitlines()))
@@ -172,3 +210,4 @@ def test_pair_reuses_b0_without_controller(tmp_path, monkeypatch):
     assert (root / "plans" / slug / "questions.jsonl").read_text() == "same labels"
     settings = json.loads((root / "batch.json").read_text())["settings"]
     assert settings["memory"] == ["streamicl", "chunk-rag"]
+    assert settings["memory_tokens"] == 16384 and settings["embedding_backend"] == "local"

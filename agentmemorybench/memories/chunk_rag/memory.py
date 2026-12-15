@@ -1,4 +1,4 @@
-"""B2 indexes raw passages with SiliconFlow BGE-M3 and uses no memory LLM."""
+"""B2 indexes raw passages with BGE-M3 and uses no memory LLM."""
 
 from ..base import MemoryEvent
 from ..retrieval import RetrievalMemory
@@ -7,6 +7,8 @@ CHUNK_TOKENS = 512
 
 
 class ChunkRAG(RetrievalMemory):
+    top_k = 8
+
     def units(self, event: MemoryEvent, text: str):
         # Slice original text to preserve whitespace and multibyte characters.
         offsets = self.encoder.encode(text, add_special_tokens=False).offsets

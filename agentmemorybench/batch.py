@@ -13,6 +13,7 @@ from .environments import TASKS, Controller
 from .environments.controller import DEFAULT_URL
 from .environments.locomo import PUBLIC, load_histories
 from .evaluation.locomo import MODEL, judge_api_key
+from .memories.retrieval import ENDPOINTS
 from .runner import DEFAULT_BUDGET, MEMORIES, run_stream
 from .scenarios.mixed_stream import DOMAINS, assignments, write_plan
 
@@ -61,6 +62,7 @@ def run_one(
     retries: int,
     tokenizer: Path | None = None,
     memory_tokens: int = DEFAULT_BUDGET,
+    embedding_backend: str = "local",
 ) -> tuple[str, bool]:
     name = slug if memory == "none" else f"{memory}/{slug}"
     for attempt in range(retries + 1):
@@ -73,6 +75,7 @@ def run_one(
                 memory=memory,
                 tokenizer=tokenizer if memory != "none" else None,
                 memory_tokens=memory_tokens,
+                embedding_backend=embedding_backend,
                 judge=True,
                 resume_dir=root / "runs" / name,
             )
@@ -107,6 +110,11 @@ def report(root: Path, streams: list[str]):
                 success_rate=cost["execution_successes"] / execution,
                 agent_tokens=cost["total"]["agent_tokens"],
                 embedding_tokens=cost["total"]["embedding_tokens"],
+                retrieved_items=cost["total"].get("retrieved_items", 0),
+                retrieved_tokens=cost["total"].get("retrieved_tokens", 0),
+                injected_items=cost["total"].get("injected_items", 0),
+                truncated_tokens=cost["total"].get("truncated_tokens", 0),
+                truncation_rate=cost.get("truncation_rate", 0),
                 injected_tokens=cost["total"]["injected_tokens"],
                 writes=cost["total"]["actual_writes"],
                 actions=cost["total"]["action_count"],
@@ -118,7 +126,8 @@ def report(root: Path, streams: list[str]):
     with path.open("w", newline="", encoding="utf-8") as file:
         fields = (
             "stream status qa qa_correct qa_accuracy execution successes success_rate "
-            "agent_tokens embedding_tokens injected_tokens writes actions judge_calls wall_elapsed_s"
+            "agent_tokens embedding_tokens retrieved_items retrieved_tokens injected_items "
+            "injected_tokens truncated_tokens truncation_rate writes actions judge_calls wall_elapsed_s"
         ).split()
         writer = csv.DictWriter(file, fieldnames=fields)
         writer.writeheader()
@@ -135,6 +144,7 @@ def main():
     parser.add_argument("--data", type=Path, default=PUBLIC)
     parser.add_argument("--memory", choices=MEMORIES, nargs="+", default=["none"])
     parser.add_argument("--memory-tokens", type=int, default=DEFAULT_BUDGET)
+    parser.add_argument("--embedding-backend", choices=ENDPOINTS, default="local")
     parser.add_argument("--tokenizer", type=Path)
     parser.add_argument("--plans-from", type=Path, help="Existing suite directory with batch.json")
     parser.add_argument("--jobs", type=int, default=2, help="Maximum simultaneous streams")
@@ -166,6 +176,7 @@ def main():
         ):
             parser.error("Retrieval requires a local --tokenizer and positive --memory-tokens")
         settings["memory_tokens"] = args.memory_tokens
+        settings["embedding_backend"] = args.embedding_backend
     if index.exists():
         batch = json.loads(index.read_text(encoding="utf-8"))
         if batch["settings"] != settings:
@@ -209,6 +220,7 @@ def main():
             retries=args.retries,
             tokenizer=args.tokenizer,
             memory_tokens=args.memory_tokens,
+            embedding_backend=args.embedding_backend,
         )
         # LoCoMo-Refined shares a judge client inside each process.
         with get_context("spawn").Pool(min(args.jobs, len(pending))) as pool:

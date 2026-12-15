@@ -7,9 +7,8 @@ from operator import mul
 
 from .base import MemoryEvent, MemoryItem, MemoryQuery, MemoryUsage
 
-BASE_URL = "https://api.siliconflow.cn/v1"
+ENDPOINTS = {"local": "http://127.0.0.1:18081/v1", "siliconflow": "https://api.siliconflow.cn/v1"}
 MODEL = "BAAI/bge-m3"
-TOP_K = 8
 
 
 def history_text(event: MemoryEvent) -> str:
@@ -28,9 +27,11 @@ def history_text(event: MemoryEvent) -> str:
 class RetrievalMemory:
     """One cosine index per stream shared by all domains."""
 
-    def __init__(self, encoder, budget: int):
+    top_k: int
+
+    def __init__(self, encoder, backend: str = "local"):
         self.encoder = encoder
-        self.budget = budget
+        self.backend = backend
         self.entries = []
 
     def units(self, event: MemoryEvent, text: str):
@@ -41,7 +42,8 @@ class RetrievalMemory:
     def api(self):
         from openai import OpenAI
 
-        return OpenAI(base_url=BASE_URL, api_key=os.environ["SILICONFLOW_API_KEY"], timeout=60)
+        key = "local" if self.backend == "local" else os.environ["SILICONFLOW_API_KEY"]
+        return OpenAI(base_url=ENDPOINTS[self.backend], api_key=key, timeout=60)
 
     def embed(self, texts: list[str], usage: MemoryUsage) -> list[list[float]]:
         vectors = []
@@ -86,27 +88,7 @@ class RetrievalMemory:
             if e["position"] < query.position
         ]
         ranked.sort(key=lambda pair: pair[0], reverse=True)
-        items = []
-        prefix = ""
-        for score, entry in ranked[:TOP_K]:
-            text = entry["content"]
-            candidate = prefix + text
-            encoded = self.encoder.encode(candidate, add_special_tokens=False)
-            truncated = len(encoded.ids) > self.budget
-            if truncated:
-                # Include separators in the budget and cut on a Unicode boundary.
-                end = encoded.offsets[self.budget][0]
-                while (
-                    end > len(prefix)
-                    and len(self.encoder.encode(candidate[:end], add_special_tokens=False).ids)
-                    > self.budget
-                ):
-                    end -= 1
-                text = candidate[len(prefix) : end]
-                if not text.partition("\n")[2].strip():
-                    break
-            items.append(MemoryItem(text, (entry["position"],), score, entry["chunk"], truncated))
-            if truncated:
-                break
-            prefix = candidate + "\n\n"
-        return items
+        return [
+            MemoryItem(e["content"], (e["position"],), score, e["chunk"])
+            for score, e in ranked[: self.top_k]
+        ]

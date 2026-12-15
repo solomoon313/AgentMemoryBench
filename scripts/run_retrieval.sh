@@ -17,5 +17,5 @@ if [[ ! -f "$tokenizer" ]]; then
     tokenizer=/mnt/data/models/Qwen3.8-27B/tokenizer.json
 fi
 exec python -u -m agentmemorybench.batch "$suite" \
-    --output "$out/retrieval-qwen38" --memory streamicl chunk-rag \
+    --output "$out/retrieval-qwen38-16k" --memory streamicl chunk-rag \
     --tokenizer "$tokenizer" "${source_plan[@]}" "$@"
