@@ -184,6 +184,20 @@ checkpoint is saved. Use `--plain` for line-based output, also selected when
 stdout is redirected. Each attempt to run a stream has a separate
 `runs/<stream>/run-*.log`. Existing environments need `python -m pip install 'rich>=13'`.
 
+Open `<output>/<suite>/status.md` for the latest snapshot. The parent overwrites
+it every 30 seconds during execution and on pause or completion. Reload the
+file if the editor caches it. Check the UTC+8 timestamp after a lost session.
+The page shows committed targets, live stages, per-method costs, retries,
+GPU utilization and memory, and vLLM running/waiting requests and KV cache.
+Unavailable hardware metrics are optional. ETA uses targets saved during this
+launch. Hardware and retry counts also describe this launch.
+
+The QA and execution tables average seeds within each history and give histories
+equal weight. Incomplete cells (∗) use only observations available so far.
+Pooled CSR counts successful QA and execution targets together. Sessions
+contribute to cost and event counts only. Keep the original output directory
+when using the resume command printed in a paused snapshot.
+
 The runner retries failed stages up to five times after the first attempt,
 waiting 1, 2, 4, 8 and 16 seconds. Use `--retries 0` for one attempt.
 The budget resets for each stage and on manual resume. A stage can include

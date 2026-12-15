@@ -7,6 +7,8 @@ import os
 import shutil
 import sys
 import time
+from collections import Counter
+from queue import Empty
 from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
 from multiprocessing import get_context
@@ -19,6 +21,7 @@ from .evaluation.locomo import MODEL, judge_api_key
 from .memories.retrieval import ENDPOINTS
 from .runner import DEFAULT_BUDGET, MEMORIES, StreamPaused, run_stream
 from .scenarios.mixed_stream import DOMAINS, assignments, write_plan
+from .status import Monitor, count_event
 
 
 def freeze(root: Path, suite: str, seeds: list[int], controller: Controller, data: Path):
@@ -76,11 +79,20 @@ def run_one(
     log_path = run / f"run-{time.time_ns()}.log"
     current = (0, 0, "Loading")
 
-    def progress(done, total, phase):
+    counts = Counter()
+
+    def progress(done, total, phase, records=None):
         nonlocal current
         current = (done, total, phase)
         if updates is not None:
-            updates.put((name, *current, "running", None))
+            version = None
+            if records is not None:
+                for record in records:
+                    count_event(counts, record)
+                    version = (record.get("cli") or {}).get("claude_code_version") or version
+            updates.put(
+                (name, *current, "running", None, counts if records is not None else None, version)
+            )
 
     progress(*current)
     failure = None
@@ -116,11 +128,11 @@ def run_one(
             print(f"{current}: {type(exc).__name__}: {detail}", flush=True)
             failure = f"{type(exc).__name__}: {detail[:350]}"
     if updates is not None:
-        updates.put((name, *current, status, failure))
+        updates.put((name, *current, status, failure, None, None))
     return name, status == "complete"
 
 
-def run_parallel(worker, pending, jobs, plain, completed=0, judge_jobs=2):
+def run_parallel(worker, pending, jobs, plain, completed=0, judge_jobs=2, monitor=None):
     """Only the parent writes to the terminal. Reuse a row when a slot opens."""
     from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
     from rich.table import Column
@@ -163,11 +175,26 @@ def run_parallel(worker, pending, jobs, plain, completed=0, judge_jobs=2):
             paused = 0
             finished = 0
             reason = None
+            pausing = False
+            if monitor:
+                monitor.write("RUNNING")
             while finished < len(results):
-                update = updates.get()
+                if monitor and time.monotonic() >= monitor.next_refresh:
+                    monitor.write("PAUSING" if pausing else "RUNNING")
+                try:
+                    update = updates.get(
+                        timeout=max(0, monitor.next_refresh - time.monotonic()) if monitor else None
+                    )
+                except Empty:
+                    continue
                 if isinstance(update, BaseException):
                     raise update
-                name, done, total, phase, status, failure = update
+                name, done, total, phase, status, failure, counts, version = update
+                if monitor:
+                    monitor.update(*update)
+                    if (failure and not reason) or (not pausing and status == "paused"):
+                        pausing = True
+                        monitor.write("PAUSING")
                 if failure and reason is None:
                     reason = f"{name} | {phase} | saved {done}/{total} | {failure}"
                     display.console.print(
@@ -344,10 +371,13 @@ def main():
     print(f"{index} | {len(jobs)} runs, {len(pending)} scheduled", flush=True)
     if args.plan_only:
         return
+    args.seeds = seeds
+    monitor = Monitor(root, jobs, args)
+    print(f"Status: {monitor.path}", flush=True)
+    monitor.write("INITIALIZING")
     failed = []
     if pending:
         print(f"Concurrency | streams={args.jobs} | judge requests={args.judge_jobs}")
-        os.environ["SILICONFLOW_API_KEY"] = judge_api_key()
         worker = partial(
             run_one,
             root=root,
@@ -359,15 +389,29 @@ def main():
             embedding_backend=args.embedding_backend,
         )
         # LoCoMo-Refined shares a judge client inside each process.
-        outcomes = run_parallel(
-            worker,
-            pending,
-            args.jobs,
-            args.plain or not sys.stdout.isatty(),
-            completed=0 if args.resume else len(jobs) - len(pending),
-            judge_jobs=args.judge_jobs,
-        )
+        try:
+            os.environ["SILICONFLOW_API_KEY"] = judge_api_key()
+            outcomes = run_parallel(
+                worker,
+                pending,
+                args.jobs,
+                args.plain or not sys.stdout.isatty(),
+                completed=0 if args.resume else len(jobs) - len(pending),
+                judge_jobs=args.judge_jobs,
+                monitor=monitor,
+            )
+        except KeyboardInterrupt:
+            monitor.reason = "Interrupted by Ctrl+C. Resume from saved checkpoints."
+            monitor.write("PAUSED")
+            raise SystemExit(130) from None
+        except (Exception, SystemExit) as exc:
+            monitor.reason = f"Batch stopped ({type(exc).__name__}). Check the launcher log."
+            monitor.write("PAUSED")
+            raise
         failed = [name for name, ok in outcomes if not ok]
+    if not failed and args.resume and len(monitor.finished) < len(jobs):
+        monitor.reason = "Selected stream complete. Other streams remain."
+    monitor.write("COMPLETED" if len(monitor.finished) == len(jobs) else "PAUSED")
     report(root, list(jobs))
     if failed:
         print("Resume all paused streams by repeating the command, or append one option:")

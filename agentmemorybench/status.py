@@ -1,0 +1,366 @@
+"""One overwrite-only Markdown snapshot per batch. No prompts or vectors in the monitor."""
+
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from statistics import mean
+from urllib.request import urlopen
+
+INTERVAL = 30
+BEIJING = timezone(timedelta(hours=8))
+FIELDS = (
+    "agent_tokens",
+    "memory_llm_tokens",
+    "embedding_tokens",
+    "judge_calls",
+    "action_count",
+    "actual_writes",
+    "retrieved_items",
+    "injected_tokens",
+    "search_calls",
+    "truncated_searches",
+    "elapsed_s",
+)
+
+
+def add_counts(stats, costs, qa, execution, correct, successes):
+    stats.update(qa=qa, execution=execution, correct=correct, successes=successes)
+    for key in FIELDS:
+        if costs.get(key) is None:
+            stats["unknown_" + key] = 1
+        else:
+            stats[key] += costs[key]
+
+
+def hardware():
+    lines = ["## GPU", "", "| GPU | Utilization | VRAM used / total (MiB) |", "|---|---:|---:|"]
+    try:
+        gpu = subprocess.check_output(
+            [
+                "nvidia-smi",
+                "--query-gpu=index,utilization.gpu,memory.used,memory.total",
+                "--format=csv,noheader,nounits",
+            ],
+            text=True,
+            timeout=2,
+            stderr=subprocess.DEVNULL,
+        )
+        for line in gpu.splitlines():
+            index, util, used, total = map(str.strip, line.split(","))
+            lines.append(f"| {index} | {util}% | {used} / {total} |")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        lines.append("| Unavailable | — | — |")
+    lines.extend(
+        ["", "## vLLM", "", "| Engine | Running | Waiting | KV cache |", "|---|---:|---:|---:|"]
+    )
+    url = os.environ.get("ANTHROPIC_BASE_URL", "http://127.0.0.1:18080").rstrip("/")
+    engines = defaultdict(dict)
+    try:
+        with urlopen(url + "/metrics", timeout=2) as response:
+            for line in response:
+                match = re.match(
+                    r"vllm:(num_requests_running|num_requests_waiting|kv_cache_usage_perc|gpu_cache_usage_perc)(\{.*\})?\s+(\S+)",
+                    line.decode(),
+                )
+                if match:
+                    metric, labels, value = match.groups()
+                    engine = re.search(r'\bengine(?:_id)?="([^"]+)"', labels or "")
+                    engines[engine[1] if engine else "all"][metric] = float(value)
+    except (OSError, ValueError):
+        engines.clear()
+    for engine, metrics in sorted(engines.items()):
+        kv = metrics.get("kv_cache_usage_perc", metrics.get("gpu_cache_usage_perc"))
+        cache = "—" if kv is None else f"{kv:.1%}"
+        lines.append(
+            f"| {engine} | {metrics.get('num_requests_running', '—')} | {metrics.get('num_requests_waiting', '—')} | {cache} |"
+        )
+    if not engines:
+        lines.append("| Unavailable | — | — | — |")
+    return lines
+
+
+def ratio(a, b):
+    return f"{a / b:.1%}" if b else "—"
+
+
+class Monitor:
+    def __init__(self, root: Path, jobs, args):
+        self.path = root / "status.md"
+        self.args = args
+        self.jobs = jobs
+        self.stats = {name: Counter() for name in jobs}
+        self.finished = set()
+        self.live = {}
+        self.retries = Counter()
+        self.failures = Counter()
+        self.reason = ""
+        self.device = []
+        self.next_refresh = 0
+        self.started = time.monotonic()
+        self.new_targets = 0
+        self.version = "—"
+        self.commit = "—"
+        if (Path(__file__).parents[1] / ".git").exists():
+            try:
+                self.commit = subprocess.check_output(
+                    ["git", "rev-parse", "--short", "HEAD"],
+                    cwd=Path(__file__).parents[1],
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2,
+                ).strip()
+            except (OSError, subprocess.SubprocessError):
+                pass
+        self.target_count = 0
+        lengths = {}
+        for name, (slug, _) in jobs.items():
+            if slug not in lengths:
+                plan = root / "plans" / slug / "manifest.json"
+                lengths[slug] = sum(
+                    e["kind"] != "session"
+                    for e in json.loads(plan.read_text(encoding="utf-8"))["events"]
+                )
+            self.target_count += lengths[slug]
+            directory = root / "runs" / name
+            cost = directory / "cost.json"
+            if cost.exists():
+                self.finished.add(name)
+                report = json.loads(cost.read_text(encoding="utf-8"))
+                kinds = report["by_kind"]
+                add_counts(
+                    self.stats[name],
+                    report["total"],
+                    kinds.get("qa", {}).get("count", 0),
+                    kinds.get("execution", {}).get("count", 0),
+                    report["qa_correct"],
+                    report["execution_successes"],
+                )
+            elif (directory / "events.jsonl").exists():
+                # Provisional until the worker restores the authoritative done checkpoints.
+                with (directory / "events.jsonl").open(encoding="utf-8") as records:
+                    for line in records:
+                        try:
+                            row = json.loads(line)
+                        except json.JSONDecodeError:
+                            break
+                        count_event(self.stats[name], row)
+
+    def update(self, name, done, total, phase, status, failure, counts, version):
+        now = time.monotonic()
+        start, last, old, *_ = self.live.get(name, (now, now, 0))
+        self.live[name] = (start, now if done > old else last, done, total, phase, status)
+        if version:
+            self.version = version
+        if counts is not None:
+            if phase == "Saved":
+                self.new_targets += sum(
+                    counts[k] - self.stats[name][k] for k in ("qa", "execution")
+                )
+            self.stats[name] = counts
+        stage, retry, _ = phase.partition(" retry ")
+        if retry and status == "running":
+            self.retries[stage] += 1
+        if failure:
+            self.failures[stage] += 1
+            if not self.reason:
+                self.reason = f"{name} · {phase} · saved {done}/{total} · {failure}"
+        if status == "complete":
+            self.finished.add(name)
+            del self.live[name]
+
+    def write(self, state):
+        now = time.monotonic()
+        if now >= self.next_refresh:
+            self.device = hardware()
+            self.next_refresh = now + INTERVAL
+        args = self.args
+        stamp = datetime.now(BEIJING)
+        elapsed = now - self.started
+        speed = self.new_targets * 60 / elapsed if elapsed else 0
+
+        def duration(seconds):
+            return str(timedelta(seconds=int(seconds)))
+
+        methods = args.memory
+        groups = {m: Counter() for m in methods}
+        cells = defaultdict(list)
+        for name, (slug, m) in self.jobs.items():
+            groups[m].update(self.stats[name])
+            cells[m, slug.split("/")[0]].append(name)
+        totals = sum(groups.values(), Counter())
+        done = totals["qa"] + totals["execution"]
+        size = len(self.jobs)
+        complete = len(self.finished)
+        active = sum(row[-1] == "running" for row in self.live.values()) if state != "PAUSED" else 0
+        paused = len(self.live) - active
+
+        def bar(value, total):
+            filled = int(20 * value / total) if total else 0
+            return "`" + "█" * filled + "░" * (20 - filled) + "`"
+
+        lines = [
+            "# AgentMemoryBench · " + state,
+            "",
+            f"**{stamp:%Y-%m-%d %H:%M:%S} UTC+8** · refresh every {INTERVAL}s · check timestamp for stale data",
+            "",
+        ]
+        if self.reason:
+            lines.extend(["> " + " ".join(self.reason.splitlines()), ""])
+        lines.extend(
+            [
+                f"**Streams** {bar(complete, size)} {complete}/{size} ({ratio(complete, size)}) · running {active} · paused {paused} · pending {size - complete - len(self.live)}",
+                "",
+                f"**Targets** {bar(done, self.target_count)} {done}/{self.target_count} ({ratio(done, self.target_count)}) · QA {totals['qa']} · execution {totals['execution']}",
+                "",
+                f"This launch · elapsed {duration(elapsed)} · {speed:.2f} targets/min",
+            ]
+        )
+        if state == "RUNNING" and speed and not args.resume:
+            left = (self.target_count - done) * 60 / speed
+            lines.append(
+                f" · ETA {duration(left)} · finish ~{stamp + timedelta(seconds=left):%m-%d %H:%M} UTC+8"
+            )
+        lines.extend(
+            [
+                "",
+                "## Streams",
+                "",
+                "| Stream | Events | Stage | Elapsed | Since last save |",
+                "|---|---:|---|---:|---:|",
+            ]
+        )
+        for name, (start, last, n, total, phase, status) in self.live.items():
+            lines.append(
+                f"| {name} | {n}/{total} | {phase} | {duration(now - start)} | {duration(now - last)} |"
+            )
+        lines.extend(
+            [
+                "",
+                "## Configuration",
+                "",
+                f"{args.suite} · Online / Fixed · {args.model} · Claude Code {self.version} · git {self.commit}",
+                "",
+                f"Seeds {', '.join(map(str, args.seeds))} · streams {args.jobs} · judge slots {args.judge_jobs} · retries {args.retries}",
+                "",
+                "Judge Qwen/Qwen3-14B"
+                + (
+                    f" · BGE-M3 ({args.embedding_backend}) · memory cap {args.memory_tokens:,} tokens"
+                    if methods != ["none"]
+                    else ""
+                ),
+                "",
+                "## Preliminary results",
+                "",
+                "Each cell averages seeds within history, then histories equally. ∗ marks incomplete cells. Compare matched runs after completion.",
+            ]
+        )
+        domains = list(dict.fromkeys(d for _, d in cells))
+        for title, num, den in [
+            ("QA accuracy", "correct", "qa"),
+            ("Execution success", "successes", "execution"),
+        ]:
+            lines.extend(
+                [
+                    "",
+                    "### " + title,
+                    "",
+                    "| Memory | " + " | ".join(domains) + " |",
+                    "|---|" + "---:|" * len(domains),
+                ]
+            )
+            for m in methods:
+                values = []
+                for d in domains:
+                    names = cells[m, d]
+                    histories = defaultdict(list)
+                    for name in names:
+                        s = self.stats[name]
+                        if s[den]:
+                            histories[name.split("/")[-1]].append(s[num] / s[den])
+                    value = f"{mean(map(mean, histories.values())):.1%}" if histories else "—"
+                    values.append(
+                        value + ("∗" if histories and not self.finished.issuperset(names) else "")
+                    )
+                lines.append(f"| {m} | " + " | ".join(values) + " |")
+        lines.extend(
+            [
+                "",
+                "### Pooled targets",
+                "",
+                "| Memory | QA | Execution | CSR | Agent tokens | Memory LLM | Embedding | Judge calls | Steps/exec | Seconds/target |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            ]
+        )
+        memory = [
+            "",
+            "### Memory",
+            "",
+            "| Method | Writes | Retrieved/search | Injected tokens/search | Truncated |",
+            "|---|---:|---:|---:|---:|",
+        ]
+        for m, s in groups.items():
+            n = s["qa"] + s["execution"]
+
+            def metric(key, divisor=None):
+                if s["unknown_" + key] or not (n or s["actual_writes"]):
+                    return "—"
+                if divisor is None:
+                    return f"{s[key]:,}"
+                return f"{s[key] / divisor:.2f}" if divisor else "—"
+
+            lines.append(
+                f"| {m} | {s['correct']}/{s['qa']} | {s['successes']}/{s['execution']} | {ratio(s['correct'] + s['successes'], n)} | {metric('agent_tokens')} | {metric('memory_llm_tokens')} | {metric('embedding_tokens')} | {metric('judge_calls')} | {metric('action_count', s['execution'])} | {metric('elapsed_s', n)} |"
+            )
+            searches = s["search_calls"]
+            memory.append(
+                f"| {m} | {metric('actual_writes')} | {metric('retrieved_items', searches)} | {metric('injected_tokens', searches)} | {ratio(s['truncated_searches'], searches)} |"
+            )
+        lines.extend(
+            memory
+            + [""]
+            + self.device
+            + [
+                "",
+                "## Retries this launch",
+                "",
+                "| Stage | Retries scheduled | Failures |",
+                "|---|---:|---:|",
+            ]
+        )
+        for stage in sorted(self.retries.keys() | self.failures.keys()):
+            lines.append(f"| {stage} | {self.retries[stage]} | {self.failures[stage]} |")
+        if not self.retries and not self.failures:
+            lines.append("| — | 0 | 0 |")
+        if state in ("PAUSING", "PAUSED"):
+            lines.extend(
+                [
+                    "",
+                    "## Resume after exit",
+                    "",
+                    "~~~bash",
+                    "cd /mnt/workspace/AgentMemoryBench",
+                    "source .venv/bin/activate",
+                    'export PATH="$PWD/.venv/node_modules/.bin:$PATH"',
+                    "export ANTHROPIC_BASE_URL=http://127.0.0.1:18080 ANTHROPIC_API_KEY=local",
+                    "python -u -m agentmemorybench.batch " + shlex.join(sys.argv[1:]),
+                    "~~~",
+                ]
+            )
+        try:
+            self.path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except OSError as error:
+            print(f"Status update failed: {error}", file=sys.stderr)
+
+
+def count_event(stats, row):
+    qa = row["kind"] == "qa"
+    execution = row["kind"] == "execution"
+    success = row.get("reward") == 1
+    add_counts(stats, row["cost"], qa, execution, qa and success, execution and success)

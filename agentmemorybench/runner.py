@@ -93,7 +93,7 @@ def run_stream(
     embedding_backend: str = "local",
     resume_dir: Path | None = None,
     retries: int = 0,
-    progress: Callable[[int, int, str], None] | None = None,
+    progress: Callable[..., None] | None = None,
     global_pause=None,
     judge_slots=None,
 ) -> Path:
@@ -166,7 +166,7 @@ def run_stream(
     total_events = len(plan["events"])
     print(f"Run: {run} | saved events {len(completed)}/{total_events}", flush=True)
     if progress:
-        progress(len(completed), total_events, "Ready")
+        progress(len(completed), total_events, "Ready", (item["record"] for item in completed))
 
     def stage(label, operation, *args, finish_current=False, **kwargs):
         if progress:
@@ -380,7 +380,7 @@ def run_stream(
             costs.append({"kind": kind, "cost": record["cost"]})
             print(json.dumps(record, ensure_ascii=False), file=log, flush=True)
             if progress:
-                progress(position + 1, total_events, "Saved")
+                progress(position + 1, total_events, "Saved", [record])
 
         wall_elapsed = time.monotonic() - stream_started
     report = summarize(costs)

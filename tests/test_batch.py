@@ -2,6 +2,7 @@ import csv
 import json
 import sys
 from time import sleep
+from types import SimpleNamespace
 from contextlib import nullcontext
 from functools import partial
 from unittest.mock import patch
@@ -159,7 +160,7 @@ def offline_worker(slug, memory, *, root, updates, global_pause, judge_slots):
 
 
 @pytest.mark.parametrize("first", ["broken", "empty", "normal"])
-def test_parallel_global_pause_and_queue(tmp_path, capsys, first):
+def test_parallel_global_pause_and_queue(tmp_path, capsys, first, monkeypatch):
     second = "healthy" if first == "normal" else "inflight"
     jobs = [(slug, "none") for slug in (first, second, "queued")]
     for slug, _ in jobs:
@@ -170,9 +171,24 @@ def test_parallel_global_pause_and_queue(tmp_path, capsys, first):
             json.dumps(dict(task="db", seed=1, history=6, events=events))
         )
         (plan / "questions.jsonl").write_text("")
-    results = batch.run_parallel(partial(offline_worker, root=tmp_path), jobs, jobs=2, plain=True)
+    args = SimpleNamespace(
+        memory=["none"],
+        suite="smoke",
+        seeds=[1],
+        model="local",
+        jobs=2,
+        judge_jobs=2,
+        retries=1,
+        resume=None,
+    )
+    monkeypatch.setattr("agentmemorybench.status.hardware", lambda: [])
+    monitor = batch.Monitor(tmp_path, {job[0]: job for job in jobs}, args)
+    results = batch.run_parallel(
+        partial(offline_worker, root=tmp_path), jobs, jobs=2, plain=True, monitor=monitor
+    )
     output = capsys.readouterr().out
     if first != "normal":
+        assert "PAUSING" in monitor.path.read_text(encoding="utf-8")
         assert results == [(first, False), ("inflight", False)]
         assert "0/3 complete, 2 paused, 1 not started" in output
         assert "GLOBAL PAUSE" in output
@@ -187,6 +203,10 @@ def test_parallel_global_pause_and_queue(tmp_path, capsys, first):
             assert not list(saved.glob("*.done.json"))
         return
     assert results == [("normal", True), ("healthy", True), ("queued", True)]
+    monitor.write("COMPLETED")
+    assert "9/9 (100.0%)" in monitor.path.read_text(encoding="utf-8")
+    restored = batch.Monitor(tmp_path, {job[0]: job for job in jobs}, args)
+    assert restored.stats == monitor.stats
     assert "reward=" not in output
     for slug in ("healthy", "queued"):
         assert json.loads((tmp_path / "runs" / slug / "cost.json").read_text())["events"] == 3
@@ -212,6 +232,10 @@ def test_pause_interrupts_retry_wait(tmp_path, monkeypatch):
 def test_resume_selects_one_stream(tmp_path, monkeypatch):
     (tmp_path / "smoke").mkdir()
     names = ["db/seed-1/locomo-6", "os/seed-1/locomo-6"]
+    for name in names:
+        plan = tmp_path / "smoke" / "plans" / name
+        plan.mkdir(parents=True)
+        (plan / "manifest.json").write_text('{"events":[]}')
     monkeypatch.setattr(batch, "freeze", lambda *args: names)
     args = ["batch", "smoke", "--output", str(tmp_path)]
     monkeypatch.setattr(sys, "argv", [*args, "--plan-only"])
