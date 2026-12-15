@@ -260,6 +260,9 @@ checkout. This builds `agentmemorybench/os:1.1` from local 1.0, fixes sample
 recreates only the OS worker. The verification opens sample 55 without
 calling a model. Use `bash scripts/upgrade_os.sh rollback` to restore the
 previous configuration. Reapply the standalone sample fix after rollback.
+If verification failed after saving the archive, use `bash scripts/upgrade_os.sh --reuse`.
+The check waits for the new worker HTTP endpoint and a refreshed controller
+heartbeat before starting sample 55. Failure logs are in `before-os-1.1/`.
 Keep 1.0 and 1.1 results separate. The Bash wrapper preserves directories
 and variables but changes the value of `$?` seen across commands.
 

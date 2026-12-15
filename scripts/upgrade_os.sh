@@ -56,15 +56,23 @@ bash -n "$tmp/start.sh"
 bash -n "$tmp/backup.sh"
 docker compose --project-directory "$root" -f "$tmp/compose.yml" config --quiet
 
-echo "[2/4] Build from the local OS 1.0 image"
-"$py" -m scripts.fix_os_shell build
+if [[ ${1:-} == --reuse ]]; then
+    echo "[2/4] Reuse the verified OS 1.1 archive"
+    test -s images/os-1.1.tar.gz
+    grep -Fxq "$tag" images/os-1.1.txt
+    echo "[3/4] Check local image, loading from OSS only if missing"
+    docker image inspect "$tag" >/dev/null 2>&1 || docker load -i images/os-1.1.tar.gz
+else
+    echo "[2/4] Build from the local OS 1.0 image"
+    "$py" -m scripts.fix_os_shell build
+    echo "[3/4] Save, verify and load only the OS 1.1 archive"
+    docker save "$tag" | gzip -1 > "$tmp/os-1.1.tar.gz"
+    cp "$tmp/os-1.1.tar.gz" images/
+    cmp "$tmp/os-1.1.tar.gz" images/os-1.1.tar.gz
+    docker load -i images/os-1.1.tar.gz
+    printf '%s\n' "$tag" > images/os-1.1.txt
+fi
 id=$(docker image inspect -f '{{.Id}}' "$tag")
-echo "[3/4] Save, verify and load only the OS 1.1 archive"
-docker save "$tag" | gzip -1 > "$tmp/os-1.1.tar.gz"
-cp "$tmp/os-1.1.tar.gz" images/
-cmp "$tmp/os-1.1.tar.gz" images/os-1.1.tar.gz
-docker load -i images/os-1.1.tar.gz
-printf '%s\n' "$tag" > images/os-1.1.txt
 echo "[4/4] Switch only the OS worker and test through the controller"
 idle
 cp "$tmp"/{compose.yml,start.sh,backup.sh} .
@@ -72,6 +80,12 @@ if switch_os && [[ $(docker inspect -f '{{.Image}}' "$worker") == "$id" ]] &&
    "$py" -m scripts.fix_os_shell check; then
     echo "PASS $tag $id | backup $root/images/os-1.1.tar.gz"
 else
+    log="$saved/failed-$(date +%Y%m%d-%H%M%S).log"
+    {
+        docker logs --tail 80 "$worker" || true
+        docker logs --tail 60 agentmemorybench-controller-1 || true
+    } > "$log" 2>&1 || true
+    echo "Diagnostic log: $log"
     echo "OS 1.1 verification failed. Restoring OS 1.0 and previous scripts."
     restore_os
     exit 1

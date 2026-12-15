@@ -6,7 +6,32 @@ from types import SimpleNamespace
 
 import pytest
 
-from scripts.fix_os_shell import patch
+from scripts.fix_os_shell import patch, wait_for_worker
+
+
+def test_wait_for_new_worker_heartbeat(monkeypatch):
+    from unittest.mock import Mock
+
+    address = "http://172.18.0.6:5021/api"
+    monkeypatch.setattr(
+        "scripts.fix_os_shell.subprocess.check_output", lambda *a, **kw: "172.18.0.6\n"
+    )
+    probe = Mock()
+    monkeypatch.setattr("scripts.fix_os_shell.subprocess.run", probe)
+    monkeypatch.setattr("scripts.fix_os_shell.time.sleep", lambda _: None)
+    controller = Mock()
+    controller.list_workers.side_effect = [
+        {"os-std": {"workers": {"1": dict(address=url, status="ALIVE", last_visit=stamp)}}}
+        for url, stamp in [
+            (address, "old"),
+            (address, "old"),
+            ("http://172.18.0.7:5021/api", "other"),
+            (address, "fresh"),
+        ]
+    ]
+    wait_for_worker(controller)
+    assert probe.call_args.args[0][-1] == address + "/get_sessions"
+    assert controller.list_workers.call_count == 4
 
 
 def test_shell_patch():

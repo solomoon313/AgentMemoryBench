@@ -133,6 +133,46 @@ def probe(controller):
     raise RuntimeError("Probe session still active")
 
 
+def wait_for_worker(controller, container=fix_os55.WORKER):
+    """A recreated worker may inherit an IP still marked ALIVE by the controller."""
+    ip = subprocess.check_output(["docker", "exec", container, "hostname", "-i"], text=True).strip()
+    address = f"http://{ip}:5021/api"
+    print(f"Waiting for {address}/get_sessions and a fresh os-std heartbeat", flush=True)
+    # Run inside the new container: its bridge address is not routable from DSW.
+    check = """
+import sys, time, urllib.request
+client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+for _ in range(60):
+    try:
+        with client.open(sys.argv[1], timeout=2) as response:
+            if response.status == 200:
+                break
+    except OSError:
+        pass
+    time.sleep(1)
+else:
+    sys.exit("OS worker HTTP endpoint did not become ready")
+"""
+    subprocess.run(
+        ["docker", "exec", container, "python", "-c", check, address + "/get_sessions"], check=True
+    )
+    previous = None
+    for _ in range(30):
+        workers = controller.list_workers().get("os-std", {}).get("workers", {})
+        for worker in workers.values():
+            if (
+                worker["address"] == address
+                and worker["status"] == "ALIVE"
+                and not worker.get("stale")
+            ):
+                if previous is not None and worker["last_visit"] != previous:
+                    print(f"OS worker ready at {address} | heartbeat {worker['last_visit']}")
+                    return
+                previous = worker["last_visit"]
+        time.sleep(1)
+    raise RuntimeError(f"No fresh os-std heartbeat from {address}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["build", "check"])
@@ -145,13 +185,7 @@ def main():
         build(args.base, args.tag)
     else:
         controller = Controller()
-        for _ in range(60):
-            time.sleep(1)
-            workers = controller.list_workers().get("os-std", {}).get("workers", {})
-            if any(w["status"] == "ALIVE" and not w.get("stale") for w in workers.values()):
-                break
-        else:
-            raise SystemExit("OS worker not registered")
+        wait_for_worker(controller)
         probe(controller)
 
 
