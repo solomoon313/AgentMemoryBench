@@ -22,6 +22,7 @@ def run(folder, batches, date):
         return json.loads((folder / "result.json").read_text(encoding="utf8"))
     with closing(MeasuredWrite(folder, len(steps))) as bank:
         from mem0.exceptions import LLMError
+        from openai import APIConnectionError
 
         bank.session_date = date
         for i in range(len(steps), len(batches)):
@@ -33,10 +34,20 @@ def run(folder, batches, date):
                     bank._add(batches[i], meta, usage)
                     break
                 except LLMError as exc:
-                    if getattr(exc.__cause__, "status_code", None) != 429 or attempt == 5:
+                    limited = getattr(exc.__cause__, "status_code", None) == 429
+                    if attempt == 5 or not (
+                        limited or isinstance(exc.__cause__, APIConnectionError)
+                    ):
                         raise
-                    print(folder.name, i + 1, "rate limited; waiting 65s", flush=True)
-                    time.sleep(65)
+                    delay = 65 if limited else 2**attempt
+                    print(
+                        folder.name,
+                        i + 1,
+                        type(exc.__cause__).__name__,
+                        f"waiting {delay}s",
+                        flush=True,
+                    )
+                    time.sleep(delay)
             row = dict(
                 usage=vars(usage),
                 raw=bank.raw_facts,
