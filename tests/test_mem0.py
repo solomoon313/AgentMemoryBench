@@ -13,6 +13,35 @@ from agentmemorybench.siliconflow import AccountPaused
 pytestmark = pytest.mark.skipif(find_spec("mem0") is None, reason="install the mem0 extra")
 
 
+def test_input_probe_isolates_first_writes(services, tmp_path):
+    from agentmemorybench.environments.locomo import PUBLIC
+    from scripts.compare_mem0_inputs import trial, variants
+
+    if not PUBLIC.exists():
+        pytest.skip("Run scripts/setup_judge.sh")
+    inputs = variants()
+    assert [len(messages) for messages, _ in inputs.values()] == [1, 37, 1]
+    assert inputs["A"][0] == inputs["C"][0]
+    assert {m["role"] for m in inputs["B"][0]} == {"user", "assistant"}
+    results = [trial(*inputs[k]) for k in "ABCA"]
+    assert len({row["prompt_hash"] for row in results}) == 3
+    assert results[0]["prompt_hash"] == results[-1]["prompt_hash"]
+    assert all(len(row["facts"]) == 2 for row in results)
+    assert [url for url, _ in services["calls"]] == ["/v1/chat/completions"] * 4
+    # A must give the extractor the exact prompt used by the regular B3 runner.
+    from contextlib import closing
+    from agentmemorybench.environments.locomo import load_histories
+
+    with closing(Mem0(tmp_path, 0)) as bank:
+        session = load_histories()[6].sessions[1]
+        bank.update(
+            MemoryEvent(0, "locomo", "session", [{"role": "user", "content": session}]),
+            usage=MemoryUsage(),
+        )
+    prompts = [body for url, body in services["calls"] if url.endswith("/completions")]
+    assert prompts[0] == prompts[-1]
+
+
 @pytest.fixture
 def services(monkeypatch):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
