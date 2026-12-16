@@ -1,6 +1,7 @@
 """Single-process Transformers BGE-M3 dense embeddings for local DSW clients."""
 
 import argparse
+import base64
 from pathlib import Path
 from typing import Literal
 
@@ -14,7 +15,7 @@ from transformers import AutoModel, AutoTokenizer
 class EmbeddingsRequest(BaseModel):
     model: Literal["BAAI/bge-m3"]
     input: str | list[str] = Field(min_length=1)
-    encoding_format: Literal["float"] = "float"
+    encoding_format: Literal["float", "base64"] = "float"
 
 
 def create_app(weights: Path, device: str) -> FastAPI:
@@ -36,7 +37,14 @@ def create_app(weights: Path, device: str) -> FastAPI:
         tokens = int(inputs.attention_mask.sum())
         with torch.inference_mode():
             hidden = model(**inputs.to(device)).last_hidden_state
-            vectors = torch.nn.functional.normalize(hidden[:, 0].float(), dim=1).tolist()
+            dense = torch.nn.functional.normalize(hidden[:, 0].float(), dim=1)
+            if request.encoding_format == "base64":
+                vectors = [
+                    base64.b64encode(row.tobytes()).decode("ascii")
+                    for row in dense.cpu().numpy().astype("<f4", copy=False)
+                ]
+            else:
+                vectors = dense.tolist()
         return dict(
             object="list",
             model=request.model,
