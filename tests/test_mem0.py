@@ -185,6 +185,7 @@ def test_runner_resumes_mem0_write_without_regrading(tmp_path, services, monkeyp
     with pytest.raises(Exception, match="503"):
         runner.run_stream(manifest, tmp_path, None, retries=1, **settings)
     assert pause.is_set() and (run / "checkpoints/000001.ready.json").is_file()
+    assert json.loads((run / "scored.jsonl").read_text())["llm_score"] == 0
     assert len([p for p, _ in services["calls"] if p.endswith("/completions")]) == 3
     pause.clear()
     services.update(error=None, answer={"memory": [{"text": "The prediction was incorrect."}]})
@@ -196,5 +197,10 @@ def test_runner_resumes_mem0_write_without_regrading(tmp_path, services, monkeyp
     total = json.loads((run / "cost.json").read_text())["total"]
     assert total["memory_llm_tokens"] == 30 and total["rerank_tokens"] == 18
     assert total["actual_writes"] == 3 and total["judge_calls"] == 1
+    assert total["memory_llm_calls"] == 2 and total["rerank_calls"] == 1
+    assert total["snapshot_elapsed_s"] > 0
+    assert total["update_excl_snapshot_s"] + total["snapshot_elapsed_s"] == pytest.approx(
+        total["update_elapsed_s"]
+    )
     assert memory_slots.__enter__.call_count == memory_slots.__exit__.call_count == 4
     judge_slots.__enter__.assert_not_called()

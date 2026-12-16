@@ -158,6 +158,7 @@ def run_episode(
     executable: str = "claude",
     timeout: float = 600,
     memory: str | Callable[[str], str] = "",
+    memory_trace: dict | None = None,
 ) -> Path:
     if task not in controller.list_workers():
         raise ValueError(f"{task} is not registered at {controller.base_url}")
@@ -175,6 +176,8 @@ def run_episode(
                 session_id=session.session_id, initial=session.initial, turns=session.turns
             )
             recalled = memory(session.messages[-1]["content"]) if callable(memory) else memory
+            if memory_trace is not None:
+                trace["memory_search"] = memory_trace
             cli_started = time.monotonic()
             try:
                 trace["cli"] = run_claude(

@@ -406,6 +406,19 @@ def test_terminal_reward_survives_an_unanswered_tool_call(api, monkeypatch, tmp_
         resume_dir=tmp_path / "run",
     )
     record = json.loads((run / "checkpoints/000000.done.json").read_text())["record"]
+    # Simulate a stop between saving the terminal trace and committing this event.
+    trace = json.loads((run / record["trace"]).read_text())
+    assert trace["memory_search"]["record"]["search_elapsed_s"] == record["search_elapsed_s"]
+    (run / "checkpoints/000000.done.json").unlink()
+    (run / "cost.json").unlink()
+    monkeypatch.setattr(
+        "agentmemorybench.memories.no_memory.memory.NoMemory.search",
+        lambda *a, **kw: pytest.fail("Repeated a saved search"),
+    )
+    run_stream(plan, tmp_path, controller, model="test", memory="none", resume_dir=run)
+    restored = json.loads((run / "checkpoints/000000.done.json").read_text())["record"]
+    assert restored["restored_terminal_trace"]
+    assert restored["cost"]["search_elapsed_s"] == record["cost"]["search_elapsed_s"]
     assert record["reward"] == 1 and record["missing_response_steps"] == [1]
     assert sum(r[1] == "/api/start_sample" for r in requests) == 1
 

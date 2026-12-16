@@ -20,6 +20,7 @@ class MemoryUsage:
     rerank_calls: int = 0
     rerank_tokens: int = 0
     actual_writes: int | None = None
+    snapshot_elapsed_s: float = 0.0
 
     def add_llm(self, input_tokens: int | None, output_tokens: int | None) -> None:
         self.llm_calls = _add(self.llm_calls, 1)

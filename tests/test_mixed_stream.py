@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from agentmemorybench.memories import runtime
 from agentmemorybench import runner
 from agentmemorybench.environments.locomo import PUBLIC, History, load_histories
 from agentmemorybench.memories.base import MemoryQuery
@@ -125,8 +126,8 @@ def test_unknown_memory_cannot_label_a_no_memory_run(tmp_path):
 
 
 def test_stream_boundaries(tmp_path, monkeypatch):
-    bank = Mock(wraps=runner.NoMemory())
-    monkeypatch.setattr(runner, "NoMemory", lambda: bank)
+    bank = Mock(wraps=runtime.NoMemory())
+    monkeypatch.setattr(runtime, "NoMemory", lambda: bank)
     events = [
         dict(kind="session", session=1, text="first-dialogue"),
         dict(kind="qa", qa_id="one", question="first-question"),
@@ -214,8 +215,8 @@ def test_stream_boundaries(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("judge", [True, False])
 def test_grading_failure_stops_stream_and_ungraded_mode_skips_judge(tmp_path, monkeypatch, judge):
-    bank = Mock(wraps=runner.NoMemory())
-    monkeypatch.setattr(runner, "NoMemory", lambda: bank)
+    bank = Mock(wraps=runtime.NoMemory())
+    monkeypatch.setattr(runtime, "NoMemory", lambda: bank)
     manifest = tmp_path / "manifest.json"
     events = [dict(kind="qa", qa_id=q, question=q) for q in ("one", "two")]
     manifest.write_text(json.dumps(dict(task="db", seed=1, history=0, events=events)))

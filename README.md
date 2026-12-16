@@ -557,6 +557,34 @@ settings. Positive differences indicate higher usage than B0.
 python -m agentmemorybench.evaluation.efficiency "$RUN" --baseline "$B0_RUN"
 ```
 
+### Compare memory methods
+
+Use the same history, seed, task, model and judge for paired comparisons.
+The event log and stream totals report the same fields for B0 through B3.
+The live Memory table in `status.md` uses pooled counts. The batch
+`summary.csv` reports totals in seconds for each completed stream.
+
+| Measure | Interpretation |
+|---|---|
+| Search ms | 1000 times `search_elapsed_s / search_calls`, including local reranking when used |
+| Update ms excl. snapshot | 1000 times `update_excl_snapshot_s / update_calls`, including sessions and updates that retain nothing |
+| Snapshot ms/update | 1000 times `snapshot_elapsed_s / update_calls` for the Mem0 ZIP and copy. Other methods store entries in the event checkpoint outside the timed hook |
+| Calls | `memory_llm_calls`, `embedding_calls` and `rerank_calls` count returned service calls. An embedding batch counts once |
+| Writes | StreamICL examples, Chunk-RAG chunks or Mem0 facts actually retained. The units differ across methods |
+
+`update_elapsed_s` still includes the Mem0 snapshot. Excluding that snapshot
+leaves API waiting, retries within the hook and database updates in the timing.
+Older Mem0 runs cannot separate snapshot time and show unknown values.
+Older B0 through B2 runs used no reranker. Their rerank usage is zero.
+A zero denominator displays as a dash.
+
+Execution traces now carry search metadata and counters. If interrupted
+after grading but before the memory write, the runner reuses the ready
+checkpoint or the saved terminal trace. Older traces without that metadata
+still require a new lookup and have unknown original search latency.
+The reports describe committed events. They cannot reconstruct all failed
+requests, so use provider billing records for actual spend.
+
 ## Score LoCoMo predictions
 
 Run from the repository root with the project virtual environment active.

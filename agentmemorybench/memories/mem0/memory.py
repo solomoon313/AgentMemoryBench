@@ -7,6 +7,7 @@ Qdrant Local search. No optional fastembed, spaCy or procedural agent memory.
 import json
 import os
 import shutil
+import time
 from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -165,6 +166,7 @@ class Mem0:
             usage.actual_writes = len(result["results"])
             # Commit the inactive slot before runner writes .done.json. Keep the
             # previous slot intact in case this copy or the checkpoint is interrupted.
+            before = time.monotonic()
             completed = event.position + 1
             archive = self.path.parent / "snapshot.zip"
             with ZipFile(archive, "w", compression=ZIP_DEFLATED, compresslevel=1) as out:
@@ -173,6 +175,7 @@ class Mem0:
                     if file.is_file() and file.name not in {".lock", "completed"}:
                         out.write(file, file.relative_to(self.path))
             shutil.copyfile(archive, self.root / f"slot-{completed % 2}.zip")
+            usage.snapshot_elapsed_s = round(time.monotonic() - before, 6)
         except Exception as exc:
             self._restore(event.position)
             siliconflow.check_account_error(exc.__cause__ or exc, "Mem0")

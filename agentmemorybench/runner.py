@@ -2,15 +2,15 @@
 
 import argparse
 import json
-import os
 import time
 from collections.abc import Callable
-from contextlib import closing, nullcontext
-from hashlib import sha256
+from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 
 from . import siliconflow
 from .agents.claude_code import check_result, run_claude, run_episode
+from .checkpoints import load_completed, terminal_trace
 from .environments import Controller
 from .environments.controller import DEFAULT_URL
 from .environments.session import tool_observations
@@ -18,14 +18,9 @@ from .evaluation.efficiency import event_cost, summarize
 from .evaluation.locomo import MODEL as JUDGE_MODEL
 from .evaluation.locomo import online_judge
 from .memories import retrieval
-from .memories.mem0 import memory as mem0
-from .memories.base import Memory, MemoryEvent, MemoryItem, MemoryQuery, MemoryUsage
-from .memories.chunk_rag.memory import CHUNK_TOKENS, ChunkRAG
-from .memories.no_memory.memory import NoMemory
-from .memories.streamicl.memory import StreamICL
+from .memories.runtime import MEMORIES, open_memory, settings_for
+from .memories.base import MemoryEvent, MemoryItem, MemoryQuery, MemoryUsage
 
-RETRIEVERS = {"streamicl": StreamICL, "chunk-rag": ChunkRAG}
-MEMORIES = ("none", *RETRIEVERS, "mem0")
 DEFAULT_BUDGET = 16384
 
 
@@ -79,6 +74,234 @@ def pack_memory(items: list[MemoryItem], encoder, budget: int, record: dict) -> 
     return payload
 
 
+def _run_stage(
+    label,
+    operation,
+    *args,
+    position,
+    total_events,
+    progress,
+    retries,
+    global_pause,
+    finish_current=False,
+    **kwargs,
+):
+    if progress:
+        progress(position, total_events, label)
+    for attempt in range(retries + 1):
+        if global_pause is not None and global_pause.is_set() and (attempt or not finish_current):
+            raise StreamPaused
+        try:
+            return operation(*args, **kwargs)
+        except (siliconflow.AccountPaused, ValueError, TypeError, KeyError, FileNotFoundError):
+            if global_pause is not None:
+                global_pause.set()
+            raise
+        except Exception as exc:
+            if global_pause is not None and global_pause.is_set():
+                raise StreamPaused from exc
+            if attempt == retries:
+                if global_pause is not None:
+                    global_pause.set()
+                raise
+            delay = min(2**attempt, 30)
+            message = f"{label} retry {attempt + 1}/{retries}"
+            detail = str(exc).splitlines()[0] if str(exc) else ""
+            detail = siliconflow.redact(detail)
+            print(
+                f"Event {position + 1} {message} in {delay}s ({type(exc).__name__}): {detail[:250]}",
+                flush=True,
+            )
+            if progress:
+                progress(position, total_events, message)
+            if global_pause is None:
+                time.sleep(delay)
+            elif global_pause.wait(delay):
+                raise StreamPaused from exc
+
+
+class _Event:
+    """One event from first lookup through the durable memory update."""
+
+    def __init__(self, position, event, checkpoints, stage):
+        self.position = position
+        self.event = event
+        self.kind = event["kind"]
+        self.task = event.get("task", "locomo")
+        self.checkpoints = checkpoints
+        self.stage = stage
+        self.started = time.monotonic()
+        self.carried_s = 0.0
+        self.record = dict(position=position, kind=self.kind, read_positions=[])
+        self.search = MemoryUsage()
+        self.grading = dict(judge_calls=0, judge_input_tokens=0, judge_output_tokens=0)
+        self.cli = self.score = None
+        self.messages = []
+
+    def recall(self, text, *, bank, encoder, budget):
+        before = time.monotonic()
+        items = bank.search(MemoryQuery(self.position, self.task, text), usage=self.search)
+        self.record["search_elapsed_s"] = round(time.monotonic() - before, 6)
+        return pack_memory(items, encoder, budget, self.record)
+
+    def restore(self, path):
+        state = json.loads(path.read_text(encoding="utf-8"))
+        self.record = state["record"]
+        self.search = MemoryUsage(**state["search"])
+        self.carried_s = state["elapsed_s"]
+        self.started -= self.carried_s
+        return state
+
+    def save(self, path, **extra):
+        state = dict(
+            record=self.record,
+            search=vars(self.search),
+            elapsed_s=time.monotonic() - self.started,
+            **extra,
+        )
+        path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+
+    def answer(self, recall, config, grade, answers):
+        question = self.event["question"]
+        qid = self.event["qa_id"]
+        pending = (
+            self.checkpoints / f"{self.position:06d}.answer.json" if self.checkpoints else None
+        )
+        if pending and pending.exists():
+            self.restore(pending)
+            self.cli = self.record["cli"]
+            print(f"Restored prediction: {qid}", flush=True)
+        else:
+            context = self.stage("QA search", recall, question)
+
+            def answer_qa():
+                result = run_claude(None, question=question, memory=context, **config)
+                check_result(result)
+                return result
+
+            self.cli = self.stage("QA answer", answer_qa)
+            self.record.update(qa_id=qid, cli=self.cli)
+            if pending and grade:
+                self.save(pending)
+        prediction = dict(qa_id=qid, predicted_answer=self.cli["result"])
+        print(json.dumps(prediction, ensure_ascii=False), file=answers, flush=True)
+        if grade:
+            before = time.monotonic()
+            self.score = self.stage("QA judge", grade, prediction, usage=self.grading)
+            self.record["judge_elapsed_s"] = round(time.monotonic() - before, 6)
+            self.record["reward"] = self.score["llm_score"]
+        self.messages = [
+            {"role": "user", "content": question},
+            {"role": "assistant", "content": self.cli["result"]},
+        ]
+
+    def execute(self, recall, config, controller, run, recover_trace):
+        saved = terminal_trace(run, self.event, config["model"]) if recover_trace else None
+        index = self.event["index"]
+        if saved:
+            path, trace = saved
+            print(f"Restored terminal trace: {path.name}", flush=True)
+            self.carried_s = trace["elapsed_s"]
+            self.started -= self.carried_s
+            if "memory_search" in trace:
+                logged = trace["memory_search"]
+                self.record.update(logged["record"])
+                self.search = MemoryUsage(**logged["search"])
+            else:
+                # Pre-refactor traces have no search accounting. Reconstruct only the
+                # provenance, keeping the unavailable original latency unknown.
+                self.stage("Recover search", recall, trace["initial"]["messages"][-1]["content"])
+                self.record["search_elapsed_s"] = None
+            self.record["restored_terminal_trace"] = True
+        else:
+            path = self.stage(
+                f"{self.task} #{index}",
+                run_episode,
+                controller,
+                index,
+                run / "traces",
+                task=self.task,
+                memory=recall,
+                memory_trace=dict(record=self.record, search=vars(self.search)),
+                **config,
+            )
+            trace = json.loads(path.read_text(encoding="utf-8"))
+        self.cli = trace["cli"]
+        self.record.update(
+            task=self.task,
+            index=index,
+            trace=path.relative_to(run).as_posix(),
+            status=trace.get("status"),
+            reward=trace["reward"],
+            actions=len(trace["turns"]),
+        )
+        self.messages = [trace["initial"]["messages"][-1]]
+        for step, turn in enumerate(trace["turns"], 1):
+            if "response" not in turn:
+                self.record.setdefault("missing_response_steps", []).append(step)
+                continue
+            self.messages.append(turn["action"])
+            if turn["action"].get("tool_calls"):
+                self.messages.extend(tool_observations(turn))
+
+    def prepare(self, recall, config, controller, run, grade, answers, *, persist, first):
+        if self.kind == "session":
+            self.record["session"] = self.event["session"]
+            self.messages = [{"role": "user", "content": self.event["text"]}]
+            return
+
+        # A scored target survives an outage during the subsequent memory write.
+        ready = (
+            self.checkpoints / f"{self.position:06d}.ready.json"
+            if persist and self.checkpoints
+            else None
+        )
+        if ready and ready.exists():
+            state = self.restore(ready)
+            self.cli, self.messages = state["cli"], state["messages"]
+            self.score, self.grading = state["score"], state["grading"]
+            if self.kind == "qa":
+                prediction = dict(qa_id=self.event["qa_id"], predicted_answer=self.cli["result"])
+                print(json.dumps(prediction, ensure_ascii=False), file=answers, flush=True)
+            return
+        if self.kind == "qa":
+            self.answer(recall, config, grade, answers)
+        elif self.kind == "execution":
+            self.execute(recall, config, controller, run, recover_trace=self.checkpoints and first)
+        else:
+            raise ValueError(f"Unknown event kind {self.kind}")
+        if ready:
+            self.save(
+                ready, cli=self.cli, messages=self.messages, score=self.score, grading=self.grading
+            )
+
+    def commit(self, bank, stream_started):
+        observation = MemoryEvent(
+            self.position, self.task, self.kind, self.messages, feedback=self.record.get("reward")
+        )
+        update = MemoryUsage()
+        before = time.monotonic()
+        self.stage(
+            f"{self.kind} write", bank.update, observation, usage=update, finish_current=True
+        )
+        self.record.update(
+            update_elapsed_s=round(time.monotonic() - before, 6),
+            written=bool(update.actual_writes) if update.actual_writes is not None else None,
+            elapsed_s=round(time.monotonic() - self.started, 6),
+        )
+        self.record["cost"] = event_cost(self.record, self.cli, self.search, update, self.grading)
+        if self.checkpoints:
+            item = dict(
+                record=self.record, score=self.score, wall_s=time.monotonic() - stream_started
+            )
+            if isinstance(bank, retrieval.RetrievalMemory):
+                item["entries"] = (
+                    bank.entries[-update.actual_writes :] if update.actual_writes else []
+                )
+            path = self.checkpoints / f"{self.position:06d}.done.json"
+            path.write_text(json.dumps(item, ensure_ascii=False), encoding="utf-8")
+
+
 def run_stream(
     manifest: Path,
     output: Path,
@@ -100,10 +323,7 @@ def run_stream(
     judge_slots=None,
     memory_slots=None,
 ) -> Path:
-    if memory not in MEMORIES:
-        raise ValueError(f"Unknown memory method {memory!r}. Available: {MEMORIES}")
-    if memory != "none" and (not tokenizer or memory_tokens < 1):
-        raise ValueError("Retrieval requires --tokenizer and positive --memory-tokens")
+    method = settings_for(memory, tokenizer, memory_tokens, embedding_backend)
     encoder = None
     if tokenizer:
         from tokenizers import Tokenizer
@@ -127,318 +347,92 @@ def run_stream(
         judge_model=JUDGE_MODEL if judge else None,
         tokenizer=str(tokenizer) if tokenizer else None,
     )
-    bank: Memory = NoMemory()
-    if memory != "none":
-        if memory == "mem0":
-            if embedding_backend != "local":
-                raise ValueError("Mem0 requires local BGE-M3")
-            settings["mem0"] = dict(
-                version="2.2.1",
-                extractor=mem0.MODEL,
-                temperature=0,
-                enable_thinking=False,
-                reranker=mem0.RERANK_MODEL,
-                pair_tokens=1024,
-                threshold=0.0,
-                bge_tokenizer=os.getenv("AMB_BGE_TOKENIZER"),
-            )
-        else:
-            bank = RETRIEVERS[memory](encoder, embedding_backend)
-        settings["retrieval"] = dict(
-            embedding_model=retrieval.MODEL,
-            embedding_backend=embedding_backend,
-            top_k=mem0.TOP_K if memory == "mem0" else bank.top_k,
-            write_policy="sessions_and_full_success" if memory == "streamicl" else "all",
-            truncation_policy="ranked_whole_items",
-            memory_tokens=memory_tokens,
-            chunk_tokens=CHUNK_TOKENS if memory == "chunk-rag" else None,
-            tokenizer_sha256=sha256(tokenizer.read_bytes()).hexdigest(),
-        )
     questions = manifest.with_name("questions.jsonl")
-    saved = run / "manifest.json"
-    spec = {**plan, **config, **settings}
-    checkpoints = run / "checkpoints"
-    completed = []
-    if resume_dir is not None:
-        if judge:
-            spec["references_sha256"] = sha256(questions.read_bytes()).hexdigest()
-        if saved.exists():
-            if json.loads(saved.read_text(encoding="utf-8")) != spec:
-                raise ValueError(f"Different plan or run settings in {run}")
-            if (run / "cost.json").exists():
-                print(f"Already complete: {run}", flush=True)
-                return run
-        checkpoints.mkdir(exist_ok=True)
-        for i, path in enumerate(sorted(checkpoints.glob("*.done.json"))):
-            item = json.loads(path.read_text(encoding="utf-8"))
-            if item["record"]["position"] != i:
-                raise ValueError(f"Missing checkpoint at position {i} in {run}")
-            if isinstance(bank, retrieval.RetrievalMemory):
-                bank.entries.extend(item.pop("entries"))
-            completed.append(item)
-    if not saved.exists():
-        saved.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
+    spec = {**plan, **config, **settings, **method}
+    completed = load_completed(run, spec, questions, resume_dir is not None)
+    if completed is None:
+        return run
+    checkpoints = run / "checkpoints" if resume_dir is not None else None
     total_events = len(plan["events"])
     print(f"Run: {run} | saved events {len(completed)}/{total_events}", flush=True)
     if progress:
         progress(len(completed), total_events, "Ready", (item["record"] for item in completed))
 
-    def stage(label, operation, *args, finish_current=False, **kwargs):
-        if progress:
-            progress(position, total_events, label)
-        for attempt in range(retries + 1):
-            if (
-                global_pause is not None
-                and global_pause.is_set()
-                and (attempt or not finish_current)
-            ):
-                raise StreamPaused
-            try:
-                return operation(*args, **kwargs)
-            except (siliconflow.AccountPaused, ValueError, TypeError, KeyError, FileNotFoundError):
-                if global_pause is not None:
-                    global_pause.set()
-                raise
-            except Exception as exc:
-                if global_pause is not None and global_pause.is_set():
-                    raise StreamPaused from exc
-                if attempt == retries:
-                    if global_pause is not None:
-                        global_pause.set()
-                    raise
-                delay = min(2**attempt, 30)
-                message = f"{label} retry {attempt + 1}/{retries}"
-                detail = str(exc).splitlines()[0] if str(exc) else ""
-                detail = siliconflow.redact(detail)
-                print(
-                    f"Event {position + 1} {message} in {delay}s ({type(exc).__name__}): {detail[:250]}",
-                    flush=True,
-                )
-                if progress:
-                    progress(position, total_events, message)
-                if global_pause is None:
-                    time.sleep(delay)
-                elif global_pause.wait(delay):
-                    raise StreamPaused from exc
-
     predictions = run / "predictions.jsonl"
     rewards = []
     qa_rewards = []
     costs = []
-    if memory in RETRIEVERS and embedding_backend == "siliconflow":
-        os.environ["SILICONFLOW_API_KEY"] = siliconflow.api_key("Embedding")
     with (
         online_judge(questions, judge_slots=judge_slots, global_pause=global_pause)
         if judge
         else nullcontext() as grade,
-        closing(mem0.Mem0(run, len(completed), memory_slots))
-        if memory == "mem0"
-        else nullcontext(bank) as bank,
+        open_memory(memory, run, completed, encoder, embedding_backend, memory_slots) as bank,
         (run / "scored.jsonl").open("w", encoding="utf-8") if judge else nullcontext() as scored,
         (run / "events.jsonl").open("w", encoding="utf-8") as log,
         predictions.open("w", encoding="utf-8") as answers,
     ):
-        # Recreate the JSONL views from closed checkpoint files. OSS needs no append support.
-        prior_wall = 0.0
+
+        def publish(record):
+            kind = record["kind"]
+            if kind == "qa" and judge:
+                qa_rewards.append(record["reward"])
+            elif kind == "execution":
+                rewards.append(record["reward"])
+            costs.append({"kind": kind, "cost": record["cost"]})
+            print(json.dumps(record, ensure_ascii=False), file=log, flush=True)
+
+        # Recreate JSONL views from committed events. OSS needs no append support.
         for item in completed:
             record = item["record"]
-            prior_wall = item["wall_s"]
-            kind = record["kind"]
-            if kind == "qa":
+            if record["kind"] == "qa":
                 prediction = dict(qa_id=record["qa_id"], predicted_answer=record["cli"]["result"])
                 print(json.dumps(prediction, ensure_ascii=False), file=answers)
                 if judge:
                     print(json.dumps(item["score"], ensure_ascii=False), file=scored)
-                    qa_rewards.append(record["reward"])
-            elif kind == "execution":
-                rewards.append(record["reward"])
-            costs.append({"kind": kind, "cost": record["cost"]})
-            print(json.dumps(record, ensure_ascii=False), file=log)
+            publish(record)
+
+        prior_wall = completed[-1]["wall_s"] if completed else 0.0
         stream_started = time.monotonic() - prior_wall
-        for position, event in enumerate(plan["events"]):
-            if position < len(completed):
-                continue
+        for position in range(len(completed), total_events):
+            event = plan["events"][position]
             if global_pause is not None and global_pause.is_set():
                 raise StreamPaused
+            stage = partial(
+                _run_stage,
+                position=position,
+                total_events=total_events,
+                progress=progress,
+                retries=retries,
+                global_pause=global_pause,
+            )
+            current = _Event(position, event, checkpoints, stage)
+            recall = partial(current.recall, bank=bank, encoder=encoder, budget=memory_tokens)
+            current.prepare(
+                recall,
+                config,
+                controller,
+                run,
+                grade,
+                answers,
+                persist=memory != "none",
+                first=position == len(completed),
+            )
+            stream_started -= current.carried_s
+            record = current.record
             kind = event["kind"]
-            task = event.get("task", "locomo")
-            record = {"position": position, "kind": kind, "read_positions": []}
-            cli = None
-            row = None
-            search, update = MemoryUsage(), MemoryUsage()
-            grading = dict(judge_calls=0, judge_input_tokens=0, judge_output_tokens=0)
-            started = time.monotonic()
-
-            def recall(text: str) -> str:
-                before = time.monotonic()
-                items = bank.search(MemoryQuery(position, task, text), usage=search)
-                record["search_elapsed_s"] = round(time.monotonic() - before, 6)
-                return pack_memory(items, encoder, memory_tokens, record)
-
-            # Embedding an update can fail after a target has already been scored.
-            ready = checkpoints / f"{position:06d}.ready.json"
-            save_update = resume_dir is not None and memory != "none" and kind != "session"
-            restored = save_update and ready.exists()
-            if restored:
-                state = json.loads(ready.read_text(encoding="utf-8"))
-                record, cli, messages = state["record"], state["cli"], state["messages"]
-                search = MemoryUsage(**state["search"])
-                row, grading = state["score"], state["grading"]
-                started -= state["elapsed_s"]
-                stream_started -= state["elapsed_s"]
-                if kind == "qa":
-                    prediction = dict(qa_id=event["qa_id"], predicted_answer=cli["result"])
-                    print(json.dumps(prediction, ensure_ascii=False), file=answers, flush=True)
-            elif kind == "session":
-                record["session"] = event["session"]
-                messages = [{"role": "user", "content": event["text"]}]
-            elif kind == "qa":
-                question = event["question"]
-                pending = checkpoints / f"{position:06d}.answer.json"
-                if resume_dir is not None and pending.exists():
-                    answer = json.loads(pending.read_text(encoding="utf-8"))
-                    record = answer["record"]
-                    cli = record["cli"]
-                    search = MemoryUsage(**answer["search"])
-                    started -= answer["elapsed_s"]
-                    stream_started -= answer["elapsed_s"]
-                    print(f"Restored prediction: {event['qa_id']}", flush=True)
-                else:
-                    context = stage("QA search", recall, question)
-
-                    def answer_qa():
-                        result = run_claude(None, question=question, memory=context, **config)
-                        check_result(result)
-                        return result
-
-                    cli = stage("QA answer", answer_qa)
-                    record.update(qa_id=event["qa_id"], cli=cli)
-                    if resume_dir is not None and judge:
-                        answer = dict(
-                            record=record, search=vars(search), elapsed_s=time.monotonic() - started
-                        )
-                        pending.write_text(json.dumps(answer, ensure_ascii=False), encoding="utf-8")
-                prediction = dict(qa_id=event["qa_id"], predicted_answer=cli["result"])
-                print(json.dumps(prediction, ensure_ascii=False), file=answers, flush=True)
-                if grade:
-                    grading_started = time.monotonic()
-                    row = stage("QA judge", grade, prediction, usage=grading)
-                    record["judge_elapsed_s"] = round(time.monotonic() - grading_started, 6)
-                    record["reward"] = row["llm_score"]
-                messages = [
-                    {"role": "user", "content": question},
-                    {"role": "assistant", "content": cli["result"]},
-                ]
-            elif kind == "execution":
-                # A worker can finish before the runner saves its memory-update checkpoint.
-                # Only look at the first unfinished event in this verified stream.
-                trace = None
-                if resume_dir is not None and position == len(completed):
-                    for candidate in (run / "traces").glob(f"{task}-{event['index']}-*.json"):
-                        previous = json.loads(candidate.read_text(encoding="utf-8"))
-                        if "error" in previous or not previous.get("turns"):
-                            continue
-                        last = previous["turns"][-1].get("response", {})
-                        if not last.get("finish"):
-                            continue
-                        if (
-                            trace is not None
-                            or previous["task"] != task
-                            or previous["index"] != event["index"]
-                            or previous["model"] != model
-                            or previous["status"] != last["status"]
-                            or previous["reward"] != last["reward"]
-                        ):
-                            raise ValueError(
-                                f"Ambiguous or inconsistent terminal trace: {candidate}"
-                            )
-                        path, trace = candidate, previous
-                if trace is None:
-                    path = stage(
-                        f"{task} #{event['index']}",
-                        run_episode,
-                        controller,
-                        event["index"],
-                        run / "traces",
-                        task=task,
-                        memory=recall,
-                        **config,
-                    )
-                    trace = json.loads(path.read_text(encoding="utf-8"))
-                else:
-                    print(f"Restored terminal trace: {path.name}", flush=True)
-                    record["restored_terminal_trace"] = True
-                    started -= trace["elapsed_s"]
-                    stream_started -= trace["elapsed_s"]
-                    # Reconstruct recall metadata from the pre-event index. No agent or worker call.
-                    stage("Recover search", recall, trace["initial"]["messages"][-1]["content"])
-                    record["search_elapsed_s"] = None
-                cli = trace["cli"]
-                record.update(
-                    task=task,
-                    index=event["index"],
-                    trace=path.relative_to(run).as_posix(),
-                    status=trace.get("status"),
-                    reward=trace["reward"],
-                    actions=len(trace["turns"]),
-                )
-                messages = [trace["initial"]["messages"][-1]]
-                for step, turn in enumerate(trace["turns"], 1):
-                    # MCP can recover from a failed request and still reach a valid terminal
-                    # score. Keep the attempt in the raw trace, not as a completed transition.
-                    if "response" not in turn:
-                        record.setdefault("missing_response_steps", []).append(step)
-                        continue
-                    messages.append(turn["action"])
-                    if turn["action"].get("tool_calls"):
-                        messages.extend(tool_observations(turn))
-            else:
-                raise ValueError(f"Unknown event kind {kind}")
-            if save_update and not restored:
-                state = dict(
-                    record=record,
-                    cli=cli,
-                    messages=messages,
-                    search=vars(search),
-                    score=row,
-                    grading=grading,
-                    elapsed_s=time.monotonic() - started,
-                )
-                ready.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
             if kind == "qa":
                 if grade:
-                    qa_rewards.append(record["reward"])
-                    print(json.dumps(row, ensure_ascii=False), file=scored, flush=True)
-                    print(f"QA {event['qa_id']} | reward={record['reward']:g}", flush=True)
-                else:
-                    print(f"QA {event['qa_id']} | ungraded", flush=True)
-            elif kind == "execution":
-                rewards.append(record["reward"])
-            observation = MemoryEvent(position, task, kind, messages, feedback=record.get("reward"))
-            before = time.monotonic()
-            stage(f"{kind} write", bank.update, observation, usage=update, finish_current=True)
-            record["update_elapsed_s"] = round(time.monotonic() - before, 6)
-            record["written"] = (
-                bool(update.actual_writes) if update.actual_writes is not None else None
-            )
-            record["elapsed_s"] = round(time.monotonic() - started, 6)
-            record["cost"] = event_cost(record, cli, search, update, grading)
-            if resume_dir is not None:
-                item = dict(record=record, score=row, wall_s=time.monotonic() - stream_started)
-                if isinstance(bank, retrieval.RetrievalMemory):
-                    item["entries"] = (
-                        bank.entries[-update.actual_writes :] if update.actual_writes else []
-                    )
-                (checkpoints / f"{position:06d}.done.json").write_text(
-                    json.dumps(item, ensure_ascii=False), encoding="utf-8"
-                )
+                    print(json.dumps(current.score, ensure_ascii=False), file=scored, flush=True)
+                result = f"reward={record['reward']:g}" if judge else "ungraded"
+                print(f"QA {event['qa_id']} | {result}", flush=True)
+            current.commit(bank, stream_started)
+            publish(record)
+            if checkpoints:
                 print(
                     f"[{memory}/{plan['task']}/seed-{plan['seed']}/locomo-{plan['history']}] "
-                    f"{position + 1}/{len(plan['events'])} {kind}",
+                    f"{position + 1}/{total_events} {kind}",
                     flush=True,
                 )
-            costs.append({"kind": kind, "cost": record["cost"]})
-            print(json.dumps(record, ensure_ascii=False), file=log, flush=True)
             if progress:
                 progress(position + 1, total_events, "Saved", [record])
 
@@ -454,7 +448,8 @@ def run_stream(
         print(
             f"Stream: {wall_elapsed:.2f}s | agent tokens={total['agent_tokens']} | "
             f"memory LLM tokens={total['memory_llm_tokens']} | "
-            f"embedding tokens={total['embedding_tokens']} | judge calls={total['judge_calls']}"
+            f"embedding tokens={total['embedding_tokens']} | rerank tokens={total['rerank_tokens']} | "
+            f"judge calls={total['judge_calls']}"
         )
     print(f"Execution successes: {rewards.count(1)}/{len(rewards)}")
     if judge:

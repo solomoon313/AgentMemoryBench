@@ -18,6 +18,7 @@ from . import siliconflow
 from .environments import TASKS, Controller
 from .environments.controller import DEFAULT_URL
 from .environments.locomo import PUBLIC, load_histories
+from .evaluation.efficiency import memory_metrics
 from .evaluation.locomo import MODEL, judge_api_key
 from .memories.retrieval import ENDPOINTS
 from .runner import DEFAULT_BUDGET, MEMORIES, StreamPaused, run_stream
@@ -244,6 +245,27 @@ def run_parallel(
 
 
 def report(root: Path, streams: list[str]):
+    metrics = (
+        "agent_tokens memory_llm_tokens embedding_tokens rerank_tokens "
+        "retrieved_items retrieved_tokens injected_items injected_tokens truncated_tokens "
+        "search_calls update_calls search_elapsed_s update_elapsed_s snapshot_elapsed_s "
+        "update_excl_snapshot_s memory_llm_calls embedding_calls rerank_calls judge_calls"
+    ).split()
+    fields = [
+        "stream",
+        "status",
+        "qa",
+        "qa_correct",
+        "qa_accuracy",
+        "execution",
+        "successes",
+        "success_rate",
+        *metrics,
+        "truncation_rate",
+        "writes",
+        "actions",
+        "wall_elapsed_s",
+    ]
     rows = []
     for slug in streams:
         path = root / "runs" / slug / "cost.json"
@@ -253,6 +275,7 @@ def report(root: Path, streams: list[str]):
         cost = json.loads(path.read_text(encoding="utf-8"))
         qa = cost["by_kind"]["qa"]["count"]
         execution = cost["by_kind"]["execution"]["count"]
+        total = memory_metrics(cost["total"])
         rows.append(
             dict(
                 stream=slug,
@@ -263,29 +286,15 @@ def report(root: Path, streams: list[str]):
                 execution=execution,
                 successes=cost["execution_successes"],
                 success_rate=cost["execution_successes"] / execution,
-                agent_tokens=cost["total"]["agent_tokens"],
-                memory_llm_tokens=cost["total"].get("memory_llm_tokens", 0),
-                rerank_tokens=cost["total"].get("rerank_tokens", 0),
-                embedding_tokens=cost["total"]["embedding_tokens"],
-                retrieved_items=cost["total"].get("retrieved_items", 0),
-                retrieved_tokens=cost["total"].get("retrieved_tokens", 0),
-                injected_items=cost["total"].get("injected_items", 0),
-                truncated_tokens=cost["total"].get("truncated_tokens", 0),
+                **{k: total.get(k) for k in metrics},
                 truncation_rate=cost.get("truncation_rate", 0),
-                injected_tokens=cost["total"]["injected_tokens"],
-                writes=cost["total"]["actual_writes"],
-                actions=cost["total"]["action_count"],
-                judge_calls=cost["total"]["judge_calls"],
+                writes=total["actual_writes"],
+                actions=total["action_count"],
                 wall_elapsed_s=cost["wall_elapsed_s"],
             )
         )
     path = root / "summary.csv"
     with path.open("w", newline="", encoding="utf-8") as file:
-        fields = (
-            "stream status qa qa_correct qa_accuracy execution successes success_rate "
-            "agent_tokens memory_llm_tokens embedding_tokens rerank_tokens retrieved_items retrieved_tokens injected_items "
-            "injected_tokens truncated_tokens truncation_rate writes actions judge_calls wall_elapsed_s"
-        ).split()
         writer = csv.DictWriter(file, fieldnames=fields)
         writer.writeheader()
         writer.writerows(rows)

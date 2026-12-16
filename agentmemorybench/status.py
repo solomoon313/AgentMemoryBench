@@ -13,6 +13,8 @@ from pathlib import Path
 from statistics import mean
 from urllib.request import urlopen
 
+from .evaluation.efficiency import memory_metrics
+
 INTERVAL = 30
 BEIJING = timezone(timedelta(hours=8))
 FIELDS = (
@@ -27,12 +29,20 @@ FIELDS = (
     "injected_tokens",
     "search_calls",
     "truncated_searches",
+    "update_calls",
+    "search_elapsed_s",
+    "update_excl_snapshot_s",
+    "snapshot_elapsed_s",
+    "memory_llm_calls",
+    "embedding_calls",
+    "rerank_calls",
     "elapsed_s",
 )
 
 
 def add_counts(stats, costs, qa, execution, correct, successes):
     stats.update(qa=qa, execution=execution, correct=correct, successes=successes)
+    costs = memory_metrics(costs)
     for key in FIELDS:
         if costs.get(key) is None:
             stats["unknown_" + key] = 1
@@ -89,6 +99,46 @@ def hardware():
 
 def ratio(a, b):
     return f"{a / b:.1%}" if b else "—"
+
+
+def pooled_metrics(groups):
+    lines = [
+        "",
+        "### Pooled targets",
+        "",
+        "| Memory | QA | Execution | CSR | Agent tokens | Memory LLM | Embedding | Rerank | Judge calls | Steps/exec | Seconds/target |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    memory = [
+        "",
+        "### Memory",
+        "",
+        "| Method | Writes | Retrieved/search | Injected tokens/search | Truncated | Search ms | Update ms excl. snapshot | Snapshot ms/update | LLM calls | Embed calls | Rerank calls |",
+        "|---|" + "---:|" * 10,
+    ]
+    for m, s in groups.items():
+        n = s["qa"] + s["execution"]
+
+        def metric(key, divisor=None, scale=1):
+            if s["unknown_" + key] or not (n or s["update_calls"]):
+                return "—"
+            if divisor is None:
+                return f"{s[key]:,}"
+            return f"{s[key] * scale / divisor:.2f}" if divisor else "—"
+
+        lines.append(
+            f"| {m} | {s['correct']}/{s['qa']} | {s['successes']}/{s['execution']} | {ratio(s['correct'] + s['successes'], n)} | {metric('agent_tokens')} | {metric('memory_llm_tokens')} | {metric('embedding_tokens')} | {metric('rerank_tokens')} | {metric('judge_calls')} | {metric('action_count', s['execution'])} | {metric('elapsed_s', n)} |"
+        )
+        searches = s["search_calls"]
+        updates = s["update_calls"]
+        memory.append(
+            f"| {m} | {metric('actual_writes')} | {metric('retrieved_items', searches)} | {metric('injected_tokens', searches)} | {ratio(s['truncated_searches'], searches)} | "
+            f"{metric('search_elapsed_s', searches, 1000)} | "
+            f"{metric('update_excl_snapshot_s', updates, 1000)} | "
+            f"{metric('snapshot_elapsed_s', updates, 1000)} | "
+            f"{metric('memory_llm_calls')} | {metric('embedding_calls')} | {metric('rerank_calls')} |"
+        )
+    return lines + memory
 
 
 class Monitor:
@@ -293,40 +343,7 @@ class Monitor:
                     )
                 lines.append(f"| {m} | " + " | ".join(values) + " |")
         lines.extend(
-            [
-                "",
-                "### Pooled targets",
-                "",
-                "| Memory | QA | Execution | CSR | Agent tokens | Memory LLM | Embedding | Rerank | Judge calls | Steps/exec | Seconds/target |",
-                "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
-            ]
-        )
-        memory = [
-            "",
-            "### Memory",
-            "",
-            "| Method | Writes | Retrieved/search | Injected tokens/search | Truncated |",
-            "|---|---:|---:|---:|---:|",
-        ]
-        for m, s in groups.items():
-            n = s["qa"] + s["execution"]
-
-            def metric(key, divisor=None):
-                if s["unknown_" + key] or not (n or s["actual_writes"]):
-                    return "—"
-                if divisor is None:
-                    return f"{s[key]:,}"
-                return f"{s[key] / divisor:.2f}" if divisor else "—"
-
-            lines.append(
-                f"| {m} | {s['correct']}/{s['qa']} | {s['successes']}/{s['execution']} | {ratio(s['correct'] + s['successes'], n)} | {metric('agent_tokens')} | {metric('memory_llm_tokens')} | {metric('embedding_tokens')} | {metric('rerank_tokens')} | {metric('judge_calls')} | {metric('action_count', s['execution'])} | {metric('elapsed_s', n)} |"
-            )
-            searches = s["search_calls"]
-            memory.append(
-                f"| {m} | {metric('actual_writes')} | {metric('retrieved_items', searches)} | {metric('injected_tokens', searches)} | {ratio(s['truncated_searches'], searches)} |"
-            )
-        lines.extend(
-            memory
+            pooled_metrics(groups)
             + [""]
             + self.device
             + [

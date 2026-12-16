@@ -58,7 +58,7 @@ def event_cost(
 
     for phase, counters in (("search", search), ("update", update)):
         for key, value in asdict(counters).items():
-            if key != "actual_writes":
+            if key not in ("actual_writes", "snapshot_elapsed_s"):
                 cost[f"{phase}_{key}"] = value
     cost["memory_llm_tokens"] = _total(
         cost[f"{phase}_llm_{side}_tokens"]
@@ -66,19 +66,50 @@ def event_cost(
         for side in ("input", "output")
     )
     cost["embedding_tokens"] = _total([search.embedding_tokens, update.embedding_tokens])
-    cost["rerank_tokens"] = search.rerank_tokens + update.rerank_tokens
+    cost["snapshot_elapsed_s"] = update.snapshot_elapsed_s
     # The memory payload is already part of agent input. Judge and embeddings
     # are reported separately from generative inference.
     cost["inference_tokens"] = _total([cost["agent_tokens"], cost["memory_llm_tokens"]])
     cost["elapsed_excl_judge_s"] = round(cost["elapsed_s"] - cost["judge_elapsed_s"], 6)
-    return cost
+    return memory_metrics(cost)
+
+
+def memory_metrics(cost: dict) -> dict:
+    """Unify current and pre-Mem0 event costs, including older saved totals."""
+    if "update_excl_snapshot_s" in cost:
+        return cost
+    result = cost.copy()
+    # Older B0/B1/B2 did not use reranking. Old Mem0 snapshots were untimed.
+    for phase in ("search", "update"):
+        for unit in ("tokens", "calls"):
+            result.setdefault(f"{phase}_rerank_{unit}", 0)
+    for service, field in (
+        ("llm", "memory_llm_calls"),
+        ("embedding", "embedding_calls"),
+        ("rerank", "rerank_calls"),
+    ):
+        result[field] = _total(
+            result.get(f"{phase}_{service}_calls") for phase in ("search", "update")
+        )
+    result.setdefault(
+        "rerank_tokens", _total([result["search_rerank_tokens"], result["update_rerank_tokens"]])
+    )
+    result.setdefault("snapshot_elapsed_s", 0 if result["memory_llm_calls"] == 0 else None)
+    update, snapshot = result.get("update_elapsed_s"), result["snapshot_elapsed_s"]
+    result["update_excl_snapshot_s"] = (
+        round(update - snapshot, 6) if update is not None and snapshot is not None else None
+    )
+    return result
 
 
 def summarize(records: list[dict]) -> dict:
     """Charge all session learning to the QA and execution targets in this stream."""
 
     def group(rows):
-        totals = {key: _total(row["cost"][key] for row in rows) for key in rows[0]["cost"]}
+        totals = {
+            key: _total(row["cost"].get(key) for row in rows)
+            for key in dict.fromkeys(key for row in rows for key in row["cost"])
+        }
         return {
             "count": len(rows),
             "total": totals,
@@ -127,9 +158,10 @@ def compare(run: Path, baseline: Path) -> dict:
     a, b = [json.loads((p / "cost.json").read_text(encoding="utf-8")) for p in (run, baseline)]
     result = {"baseline": str(baseline), "memory": current["memory"]}
     for section in ("total", "per_target"):
+        left, right = memory_metrics(a[section]), memory_metrics(b[section])
         result[section] = {
-            key: value - b[section][key] if None not in (value, b[section].get(key)) else None
-            for key, value in a[section].items()
+            key: value - right[key] if None not in (value, right.get(key)) else None
+            for key, value in left.items()
         }
     return result
 

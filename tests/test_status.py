@@ -72,3 +72,22 @@ def test_snapshot_recovery_weighting_and_pause(tmp_path, monkeypatch):
     monitor.next_refresh = 0
     monitor.write("PAUSED")
     assert sample.call_count == 2
+
+
+def test_live_memory_latency_uses_hook_counts():
+    from collections import Counter
+
+    counts = Counter()
+    costs = dict(
+        search_calls=2,
+        update_calls=3,
+        search_elapsed_s=0.5,
+        update_excl_snapshot_s=2.625,
+        snapshot_elapsed_s=0.375,
+        memory_llm_calls=3,
+        embedding_calls=4,
+        rerank_calls=2,
+    )
+    status.add_counts(counts, costs, 1, 1, 1, 0)
+    line = status.pooled_metrics({"mem0": counts})[-1]
+    assert line.endswith("| 250.00 | 875.00 | 125.00 | 3 | 4 | 2 |")
