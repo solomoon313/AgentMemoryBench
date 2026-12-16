@@ -22,20 +22,21 @@ class JudgePaused(RuntimeError):
 def judge_api_key() -> str:
     if not (SRC / "evaluate.py").is_file():
         raise SystemExit("Run bash scripts/setup_judge.sh first.")
-    return siliconflow_api_key()
+    return siliconflow_api_key("Judge")
 
 
-def siliconflow_api_key() -> str:
-    key = os.getenv("SILICONFLOW_API_KEY") or getpass("SiliconFlow API key (hidden): ")
+def siliconflow_api_key(role: str = "Embedding") -> str:
+    env = "MEM0_SILICONFLOW_API_KEY" if role == "Mem0" else "SILICONFLOW_API_KEY"
+    key = os.getenv(env) or getpass(f"{role} SiliconFlow API key (hidden): ")
     if not key.strip():
-        raise SystemExit("SILICONFLOW_API_KEY is required.")
+        raise SystemExit(f"{env} is required.")
     return key.strip()
 
 
-def check_account_error(cause):
+def check_account_error(cause, role="Judge"):
     status = getattr(cause, "status_code", None)
     if status == 401:
-        raise JudgePaused("SiliconFlow rejected the API key") from cause
+        raise JudgePaused(f"{role}: SiliconFlow rejected the API key") from cause
     if status in (400, 402, 403):
         message = str(cause).lower()
         if (
@@ -46,7 +47,7 @@ def check_account_error(cause):
                 for s in ("insufficient balance", "balance is insufficient", "余额不足")
             )
         ):
-            raise JudgePaused("Insufficient SiliconFlow balance") from cause
+            raise JudgePaused(f"{role}: Insufficient SiliconFlow balance") from cause
         if any(
             s in message
             for s in (
@@ -57,7 +58,7 @@ def check_account_error(cause):
                 "密钥已过期",
             )
         ):
-            raise JudgePaused("SiliconFlow rejected the API key") from cause
+            raise JudgePaused(f"{role}: SiliconFlow rejected the API key") from cause
 
 
 @contextmanager

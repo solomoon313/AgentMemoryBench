@@ -207,7 +207,7 @@ def run_stream(
                 delay = min(2**attempt, 30)
                 message = f"{label} retry {attempt + 1}/{retries}"
                 detail = str(exc).splitlines()[0] if str(exc) else ""
-                for key in ("SILICONFLOW_API_KEY", "ANTHROPIC_API_KEY"):
+                for key in ("SILICONFLOW_API_KEY", "MEM0_SILICONFLOW_API_KEY", "ANTHROPIC_API_KEY"):
                     if secret := os.getenv(key):
                         detail = detail.replace(secret, "[redacted]")
                 print(
@@ -227,13 +227,13 @@ def run_stream(
     costs = []
     if memory in RETRIEVERS and embedding_backend == "siliconflow":
         os.environ["SILICONFLOW_API_KEY"] = siliconflow_api_key()
-    if memory == "mem0":
-        bank = mem0.Mem0(run, len(completed), judge_slots)
     with (
-        closing(bank) if memory == "mem0" else nullcontext(),
         online_judge(questions, judge_slots=judge_slots, global_pause=global_pause)
         if judge
         else nullcontext() as grade,
+        closing(mem0.Mem0(run, len(completed), judge_slots))
+        if memory == "mem0"
+        else nullcontext(bank) as bank,
         (run / "scored.jsonl").open("w", encoding="utf-8") if judge else nullcontext() as scored,
         (run / "events.jsonl").open("w", encoding="utf-8") as log,
         predictions.open("w", encoding="utf-8") as answers,

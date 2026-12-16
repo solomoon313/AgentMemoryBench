@@ -261,3 +261,52 @@ def test_resume_selects_one_stream(tmp_path, monkeypatch):
     assert run.call_args.args[1] == [(names[1], "none")]
     assert run.call_args.args[0].keywords["retries"] == 5
     assert run.call_args.kwargs["judge_jobs"] == 2
+
+
+def test_mem0_keys_prompt_once_per_pending_batch(tmp_path, monkeypatch):
+    from agentmemorybench.evaluation import locomo
+
+    monkeypatch.setattr(locomo, "SRC", tmp_path)
+    (tmp_path / "evaluate.py").touch()
+    monkeypatch.setenv("SILICONFLOW_API_KEY", "")
+    monkeypatch.setenv("MEM0_SILICONFLOW_API_KEY", "")
+    monkeypatch.setattr("agentmemorybench.status.hardware", lambda: [])
+    prompts = []
+    monkeypatch.setattr(
+        locomo,
+        "getpass",
+        lambda text: prompts.append(text.split()[0]) or text.split()[0] + "-secret",
+    )
+    slug = "db/seed-1/locomo-6"
+    folder = tmp_path / "smoke" / "plans" / slug
+    folder.mkdir(parents=True)
+    plan = folder / "manifest.json"
+    plan.write_text('{"events":[]}')
+    monkeypatch.setattr(batch, "freeze", lambda *args: [slug])
+    monkeypatch.setattr(batch, "run_parallel", Mock(return_value=[]))
+    args = [
+        "batch",
+        "smoke",
+        "--output",
+        str(tmp_path),
+        "--tokenizer",
+        str(plan),
+        "--memory",
+        "none",
+        "mem0",
+    ]
+    monkeypatch.setattr(sys, "argv", args)
+    batch.main()
+    assert prompts == ["Judge", "Mem0"]
+    assert locomo.judge_api_key() == "Judge-secret"
+    assert locomo.siliconflow_api_key("Mem0") == "Mem0-secret"
+    monkeypatch.delenv("MEM0_SILICONFLOW_API_KEY")
+    monkeypatch.setattr(sys, "argv", [*args, "--resume", slug])
+    batch.main()
+    assert prompts == ["Judge", "Mem0"]
+    monkeypatch.setattr(sys, "argv", [*args, "--resume", "mem0/" + slug])
+    batch.main()
+    assert prompts == ["Judge", "Mem0", "Mem0"]
+    for path in (tmp_path / "smoke").rglob("*"):
+        if path.is_file():
+            assert b"-secret" not in path.read_bytes()

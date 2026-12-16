@@ -11,7 +11,7 @@ from agentmemorybench.memories.mem0.memory import Mem0
 
 
 def main():
-    os.environ["SILICONFLOW_API_KEY"] = siliconflow_api_key()
+    os.environ["MEM0_SILICONFLOW_API_KEY"] = siliconflow_api_key("Mem0")
     event = MemoryEvent(
         0,
         "locomo",

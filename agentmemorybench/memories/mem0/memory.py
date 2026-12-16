@@ -33,7 +33,7 @@ class Mem0:
         self.slots = slots
         self.client = OpenAI(
             base_url=locomo.BASE_URL,
-            api_key=locomo.siliconflow_api_key(),
+            api_key=locomo.siliconflow_api_key("Mem0"),
             max_retries=0,
             timeout=90,
         )
@@ -175,7 +175,7 @@ class Mem0:
             shutil.copyfile(archive, self.root / f"slot-{completed % 2}.zip")
         except Exception as exc:
             self._restore(event.position)
-            locomo.check_account_error(exc.__cause__ or exc)
+            locomo.check_account_error(exc.__cause__ or exc, "Mem0")
             raise
 
     def search(self, query: MemoryQuery, *, usage: MemoryUsage) -> list[MemoryItem]:

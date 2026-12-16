@@ -18,7 +18,8 @@ def services(monkeypatch):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from agentmemorybench.memories.mem0 import memory
 
-    monkeypatch.setenv("SILICONFLOW_API_KEY", "test")
+    monkeypatch.setenv("SILICONFLOW_API_KEY", "judge-test")
+    monkeypatch.setenv("MEM0_SILICONFLOW_API_KEY", "mem0-test")
     calls = []
     facts = [{"text": "James plays tennis"}, {"text": "James has a dog"}]
     state = dict(answer={"memory": facts}, calls=calls, error=None, bad_rank=False)
@@ -70,6 +71,8 @@ def services(monkeypatch):
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            if self.path == "/v1/chat/completions":
+                assert self.headers["Authorization"] == "Bearer mem0-test"
             status, body = reply(
                 self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             )
@@ -128,7 +131,7 @@ def test_mem0_restore(tmp_path, services):
     with pytest.raises(Exception, match="Invalid Mem0"):
         bank.update(MemoryEvent(1, "locomo", "qa", [], 0), usage=MemoryUsage())
     services["error"] = 402
-    with pytest.raises(JudgePaused):
+    with pytest.raises(JudgePaused, match="Mem0"):
         bank.update(MemoryEvent(1, "locomo", "qa", [], 0), usage=MemoryUsage())
     bank.close()
     (tmp_path / "other").mkdir()

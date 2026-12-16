@@ -17,7 +17,7 @@ from pathlib import Path
 from .environments import TASKS, Controller
 from .environments.controller import DEFAULT_URL
 from .environments.locomo import PUBLIC, load_histories
-from .evaluation.locomo import MODEL, judge_api_key
+from .evaluation.locomo import MODEL, judge_api_key, siliconflow_api_key
 from .memories.retrieval import ENDPOINTS
 from .runner import DEFAULT_BUDGET, MEMORIES, StreamPaused, run_stream
 from .scenarios.mixed_stream import DOMAINS, assignments, write_plan
@@ -127,8 +127,9 @@ def run_one(
                 global_pause.set()
             status = "paused"
             detail = str(exc)
-            if key := os.getenv("SILICONFLOW_API_KEY"):
-                detail = detail.replace(key, "[redacted]")
+            for name_env in ("SILICONFLOW_API_KEY", "MEM0_SILICONFLOW_API_KEY"):
+                if key := os.getenv(name_env):
+                    detail = detail.replace(key, "[redacted]")
             print(f"{current}: {type(exc).__name__}: {detail}", flush=True)
             failure = f"{type(exc).__name__}: {detail[:350]}"
     if updates is not None:
@@ -397,6 +398,8 @@ def main():
         # LoCoMo-Refined shares a judge client inside each process.
         try:
             os.environ["SILICONFLOW_API_KEY"] = judge_api_key()
+            if any(method == "mem0" for _, method in pending):
+                os.environ["MEM0_SILICONFLOW_API_KEY"] = siliconflow_api_key("Mem0")
             outcomes = run_parallel(
                 worker,
                 pending,

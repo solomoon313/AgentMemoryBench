@@ -416,7 +416,12 @@ bash /mnt/data/llm-serving/bge_reranker.sh serve cuda:1
 In a second terminal, run the local reranker check. The following Mem0
 check sends one synthetic dialogue to SiliconFlow for extraction, reopens
 the database and searches it. Smoke sends real benchmark events to the
-same provider. Enter the key at the hidden prompt or use SILICONFLOW_API_KEY.
+same provider. The standalone check only requests the Mem0 key.
+For batches, enter the Judge key first and the Mem0 key second at the
+hidden prompts. The corresponding environment variables are
+`SILICONFLOW_API_KEY` and `MEM0_SILICONFLOW_API_KEY`. Each configured
+variable skips its own prompt. Mem0 never falls back to the Judge key.
+On resume only pending Mem0 streams require the second key.
 
 ```bash
 cd /mnt/workspace/AgentMemoryBench
