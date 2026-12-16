@@ -13,6 +13,23 @@ from agentmemorybench.siliconflow import AccountPaused
 pytestmark = pytest.mark.skipif(find_spec("mem0") is None, reason="install the mem0 extra")
 
 
+def test_date_probe_changes_only_observation_date(services):
+    from scripts.compare_mem0_inputs import trial
+
+    messages = [{"role": "user", "content": "17 March 2022\nJames: I went bowling yesterday."}]
+    control = trial(messages, None)
+    dated = trial(messages, None, "2022-03-17")
+    assert control["prompt_hash"] == dated["original_hash"]
+    assert control["observation_date"] == control["current_date"] == dated["current_date"]
+    assert dated["observation_date"] == "2022-03-17"
+    first, second = [body for _, body in services["calls"]]
+    field = "## Observation Date\n"
+    first["messages"][-1]["content"] = first["messages"][-1]["content"].replace(
+        field + control["current_date"], field + "2022-03-17"
+    )
+    assert first == second
+
+
 def test_input_probe_isolates_first_writes(services, tmp_path):
     from agentmemorybench.environments.locomo import PUBLIC
     from scripts.compare_mem0_inputs import trial, variants
