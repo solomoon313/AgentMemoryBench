@@ -63,18 +63,33 @@ def test_input_probe_isolates_first_writes(services, tmp_path):
     assert results[0]["prompt_hash"] == results[-1]["prompt_hash"]
     assert all(len(row["facts"]) == 2 for row in results)
     assert [url for url, _ in services["calls"]] == ["/v1/chat/completions"] * 4
-    # A must give the extractor the exact prompt used by the regular B3 runner.
+    # Match the dated named-turn request.
     from contextlib import closing
     from agentmemorybench.environments.locomo import load_histories
 
-    with closing(Mem0(tmp_path, 0)) as bank:
-        session = load_histories()[6].sessions[1]
+    from agentmemorybench.memories.mem0.memory import session_inputs
+
+    trial(inputs["B"][0], None, "2022-03-17")
+    conversations = list(
+        map(json.loads, (PUBLIC / "conversations.jsonl").read_text(encoding="utf8").splitlines())
+    )
+    histories = load_histories()
+    for row in conversations:
+        mapped = session_inputs(row)
+        frozen = histories[row["conversation_idx"]].sessions
+        assert set(mapped) == set(frozen.values())
+        for raw in row["sessions"]:
+            date, turns = mapped[frozen[raw["session_index"]]]
+            assert len(turns) == len(raw["messages"])
+    source = next(c for c in conversations if c["conversation_idx"] == 6)
+    with closing(Mem0(tmp_path, 0, sessions=session_inputs(source))) as bank:
+        session = histories[6].sessions[1]
         bank.update(
             MemoryEvent(0, "locomo", "session", [{"role": "user", "content": session}]),
             usage=MemoryUsage(),
         )
     prompts = [body for url, body in services["calls"] if url.endswith("/completions")]
-    assert prompts[0] == prompts[-1]
+    assert prompts[-2] == prompts[-1]
 
 
 @pytest.fixture
@@ -212,8 +227,24 @@ def test_runner_resumes_mem0_write_without_regrading(tmp_path, services, monkeyp
 
     path = tmp_path / "tokenizer.json"
     Tokenizer(models.WordLevel({"UNK": 0}, unk_token="UNK")).save(str(path))
+    stamp = "3:47 pm on 17 March, 2022"
+    raw = dict(
+        conversation_idx=6,
+        speaker_a="James",
+        speaker_b="John",
+        sessions=[
+            dict(
+                date_time=stamp,
+                messages=[
+                    dict(speaker="John", text="Hello"),
+                    dict(speaker="James", text="I have a dog."),
+                ],
+            )
+        ],
+    )
+    (tmp_path / "conversations.jsonl").write_text(json.dumps(raw))
     events = [
-        dict(kind="session", session=1, text="James plays tennis and has a dog."),
+        dict(kind="session", session=1, text=stamp + "\nJohn: Hello\nJames: I have a dog."),
         dict(kind="qa", question="Which pet?", qa_id="a"),
     ]
     manifest = tmp_path / "manifest.json"
@@ -245,6 +276,7 @@ def test_runner_resumes_mem0_write_without_regrading(tmp_path, services, monkeyp
         global_pause=pause,
         judge_slots=judge_slots,
         memory_slots=memory_slots,
+        data=tmp_path,
     )
     with pytest.raises(Exception, match="503"):
         runner.run_stream(manifest, tmp_path, None, retries=1, **settings)
@@ -255,6 +287,15 @@ def test_runner_resumes_mem0_write_without_regrading(tmp_path, services, monkeyp
     services.update(error=None, answer={"memory": [{"text": "The prediction was incorrect."}]})
     runner.run_stream(manifest, tmp_path, None, **settings)
     assert grades == ["a"] and len(answers) == 1 and "dog" in answers[0]
+    assert answers[0].count("[Conversation date: 2022-03-17]") == 2
+    prompts = [
+        body["messages"][-1]["content"]
+        for url, body in services["calls"]
+        if url.endswith("/completions")
+    ]
+    assert "John: Hello" in prompts[0] and "user: James: I have a dog." in prompts[0]
+    assert "## Observation Date\n2022-03-17" in prompts[0]
+    assert "## Observation Date\n2022-03-17" not in prompts[-1]
     assert "feedback=0" in str(services["calls"]) and "secret-reference" not in str(
         services["calls"]
     )

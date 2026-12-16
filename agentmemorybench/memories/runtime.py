@@ -1,6 +1,7 @@
 """Configuration and state of the fixed-access memory methods."""
 
 import os
+import json
 from contextlib import closing, nullcontext
 from hashlib import sha256
 
@@ -28,6 +29,7 @@ def settings_for(memory, tokenizer, memory_tokens, embedding_backend):
             raise ValueError("Mem0 requires local BGE-M3")
         settings["mem0"] = dict(
             version="2.2.1",
+            session_format=mem0.SESSION_FORMAT,
             extractor=mem0.MODEL,
             temperature=0,
             enable_thinking=False,
@@ -49,11 +51,19 @@ def settings_for(memory, tokenizer, memory_tokens, embedding_backend):
     return settings
 
 
-def open_memory(name, run, completed, encoder, backend, slots):
+def open_memory(name, run, completed, encoder, backend, slots, plan, data):
     if name == "none":
         return nullcontext(NoMemory())
     if name == "mem0":
-        return closing(mem0.Mem0(run, len(completed), slots))
+        with (data / "conversations.jsonl").open(encoding="utf8") as file:
+            conversation = next(
+                row for row in map(json.loads, file) if row["conversation_idx"] == plan["history"]
+            )
+        sessions = mem0.session_inputs(conversation)
+        for event in plan["events"]:
+            if event["kind"] == "session" and event["text"] not in sessions:
+                raise ValueError(f"LoCoMo session {event['session']} differs from the frozen plan")
+        return closing(mem0.Mem0(run, len(completed), slots, sessions=sessions))
     if backend == "siliconflow":
         os.environ["SILICONFLOW_API_KEY"] = siliconflow.api_key("Embedding")
     bank = RETRIEVERS[name](encoder, backend)

@@ -20,6 +20,7 @@ from .environments.controller import DEFAULT_URL
 from .environments.locomo import PUBLIC, load_histories
 from .evaluation.efficiency import memory_metrics
 from .evaluation.locomo import MODEL, judge_api_key
+from .memories.mem0.memory import SESSION_FORMAT
 from .memories.retrieval import ENDPOINTS
 from .runner import DEFAULT_BUDGET, MEMORIES, StreamPaused, run_stream
 from .scenarios.mixed_stream import DOMAINS, assignments, write_plan
@@ -79,6 +80,7 @@ def run_one(
     global_pause=None,
     judge_slots=None,
     memory_slots=None,
+    data: Path = PUBLIC,
 ) -> tuple[str, bool]:
     name = slug if memory == "none" else f"{memory}/{slug}"
     run = root / "runs" / name
@@ -121,6 +123,7 @@ def run_one(
                 global_pause=global_pause,
                 judge_slots=judge_slots,
                 memory_slots=memory_slots,
+                data=data,
             )
             status = "complete"
         except StreamPaused:
@@ -365,6 +368,8 @@ def main():
             parser.error("Retrieval requires a local --tokenizer and positive --memory-tokens")
         settings["memory_tokens"] = args.memory_tokens
         settings["embedding_backend"] = args.embedding_backend
+    if "mem0" in args.memory:
+        settings["mem0_session_format"] = SESSION_FORMAT
     if index.exists():
         batch = json.loads(index.read_text(encoding="utf-8"))
         if batch["settings"] != settings:
@@ -417,6 +422,7 @@ def main():
             run_one,
             root=root,
             url=args.url,
+            data=args.data,
             model=args.model,
             retries=args.retries,
             tokenizer=args.tokenizer,

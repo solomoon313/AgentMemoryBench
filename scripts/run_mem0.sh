@@ -25,7 +25,7 @@ case "$mode" in
     check) exec "$py" -m scripts.check_mem0 ;;
     smoke) ;;
     stage1|stage2)
-        if [[ ! -s "$root/b3/$mode/batch.json" ]]; then
+        if [[ ! -s "$root/b3-dated/$mode/batch.json" ]]; then
             source_dir="$root/b012/$mode"
             test -s "$source_dir/batch.json" || { echo "Freeze B012 plans in $source_dir first"; exit 1; }
             plans=(--plans-from "$source_dir")
@@ -34,4 +34,4 @@ case "$mode" in
 esac
 exec "$py" -u -m agentmemorybench.batch "$mode" --memory mem0 \
     --tokenizer /opt/llm-serving/models/Qwen3.8-27B/tokenizer.json \
-    --output "$root/b3" "${plans[@]}" "$@"
+    --output "$root/b3-dated" "${plans[@]}" "$@"

@@ -9,6 +9,7 @@ import os
 import shutil
 import time
 from contextlib import nullcontext
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -23,14 +24,44 @@ MODEL = "Qwen/Qwen3-14B"
 TOP_K = 30
 
 
+SESSION_FORMAT = "named-turns-session-date-v1"
+
+
+def session_inputs(conversation):
+    roles = {conversation["speaker_a"]: "user", conversation["speaker_b"]: "assistant"}
+    sessions = {}
+    for session in conversation["sessions"]:
+        stamp = session["date_time"]
+        date = datetime.strptime(stamp.split(" on ")[1], "%d %B, %Y").date().isoformat()
+        turns = [
+            {"role": roles[m["speaker"]], "content": f"{m['speaker']}: {m['text']}"}
+            for m in session["messages"]
+        ]
+        text = "\n".join([stamp, *(m["content"] for m in turns)])
+        turns[0]["content"] = f"[locomo session]\n{stamp}\n" + turns[0]["content"]
+        sessions[text] = date, turns
+    return sessions
+
+
+def set_observation_date(messages, date):
+    # Mem0 OSS 2.2.1 rejects timestamp on add. Only adjust the SDK's date field.
+    before, sep, tail = messages[-1]["content"].rpartition("## Observation Date\n")
+    if not sep or "\n\n## Current Date\n" not in tail:
+        raise ValueError("Unexpected Mem0 observation date template")
+    _, current = tail.split("\n\n## Current Date\n", 1)
+    messages[-1]["content"] = before + sep + date + "\n\n## Current Date\n" + current
+
+
 class Mem0:
-    def __init__(self, run: Path, completed: int, slots=None):
+    def __init__(self, run: Path, completed: int, slots=None, *, sessions=None):
         os.environ["MEM0_TELEMETRY"] = "False"
         import httpx
         from openai import OpenAI
 
         self.root = run / "memory"
         self.root.mkdir(exist_ok=True)
+        self.sessions = sessions
+        self.session_date = None
         self.slots = slots
         self.client = OpenAI(
             base_url=siliconflow.BASE_URL,
@@ -101,6 +132,8 @@ class Mem0:
         self.reranker.close()
 
     def _extract(self, messages, response_format):
+        if self.session_date:
+            set_observation_date(messages, self.session_date)
         with self.slots if self.slots is not None else nullcontext():
             result = self.client.chat.completions.create(
                 messages=messages,
@@ -149,6 +182,12 @@ class Mem0:
             raise
 
     def update(self, event: MemoryEvent, *, usage: MemoryUsage):
+        if event.kind == "session" and self.sessions is not None:
+            date, turns = self.sessions[event.messages[0]["content"]]
+            self._add(
+                turns, dict(position=event.position, task=event.task, session_date=date), usage
+            )
+            return
         label = f"{event.task} {event.kind}"
         if event.feedback is not None:
             label += f" feedback={event.feedback:g}"
@@ -162,6 +201,7 @@ class Mem0:
     def _add(self, messages, metadata, usage):
         self.usage = usage
         self.embedding_error = None
+        self.session_date = metadata.get("session_date")
         position = metadata["position"]
         try:
             result = self.db.add(messages, user_id="observer", metadata=metadata)
@@ -214,7 +254,10 @@ class Mem0:
         items = []
         for row in rows:
             hit = hits[row["index"]]
+            content = hit["memory"]
+            if date := hit["metadata"].get("session_date"):
+                content = f"[Conversation date: {date}]\n{content}"
             items.append(
-                MemoryItem(hit["memory"], (hit["metadata"]["position"],), row["relevance_score"])
+                MemoryItem(content, (hit["metadata"]["position"],), row["relevance_score"])
             )
         return items

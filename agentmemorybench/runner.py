@@ -13,6 +13,7 @@ from .agents.claude_code import check_result, run_claude, run_episode
 from .checkpoints import load_completed, terminal_trace
 from .environments import Controller
 from .environments.controller import DEFAULT_URL
+from .environments.locomo import PUBLIC
 from .environments.session import tool_observations
 from .evaluation.efficiency import event_cost, summarize
 from .evaluation.locomo import MODEL as JUDGE_MODEL
@@ -324,6 +325,7 @@ def run_stream(
     global_pause=None,
     judge_slots=None,
     memory_slots=None,
+    data: Path = PUBLIC,
 ) -> Path:
     method = settings_for(memory, tokenizer, memory_tokens, embedding_backend)
     encoder = None
@@ -368,7 +370,9 @@ def run_stream(
         online_judge(questions, judge_slots=judge_slots, global_pause=global_pause)
         if judge
         else nullcontext() as grade,
-        open_memory(memory, run, completed, encoder, embedding_backend, memory_slots) as bank,
+        open_memory(
+            memory, run, completed, encoder, embedding_backend, memory_slots, plan, data
+        ) as bank,
         (run / "scored.jsonl").open("w", encoding="utf-8") if judge else nullcontext() as scored,
         (run / "events.jsonl").open("w", encoding="utf-8") as log,
         predictions.open("w", encoding="utf-8") as answers,
@@ -472,6 +476,7 @@ def main():
     parser.add_argument("--claude", default="claude")
     parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument("--judge", action="store_true", help="Grade each QA before the next event")
+    parser.add_argument("--data", type=Path, default=PUBLIC)
     parser.add_argument("--tokenizer", type=Path, help="Local tokenizer.json for memory payloads")
     parser.add_argument("--resume-dir", type=Path, help="Fixed directory for a resumable run")
     parser.add_argument("--retries", type=int, default=5, help="Extra attempts per failed stage")
@@ -489,6 +494,7 @@ def main():
         timeout=args.timeout,
         judge=args.judge,
         tokenizer=args.tokenizer,
+        data=args.data,
         memory_tokens=args.memory_tokens,
         embedding_backend=args.embedding_backend,
         resume_dir=args.resume_dir,

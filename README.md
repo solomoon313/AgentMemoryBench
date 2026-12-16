@@ -432,7 +432,7 @@ bash scripts/run_mem0.sh smoke --jobs 1 --judge-jobs 1 --memory-jobs 1
 
 The formal batches copy the existing B012 plans for each suite on first
 launch. Freeze B012 for the corresponding suite first. B3 writes under
-`/mnt/data/AgentMemoryBench/outputs/qwen38-27b/online/fixed/b3`.
+`/mnt/data/AgentMemoryBench/outputs/qwen38-27b/online/fixed/b3-dated`.
 
 ```bash
 bash scripts/run_mem0.sh stage1 --jobs 6 --judge-jobs 3 --memory-jobs 2
@@ -442,6 +442,11 @@ bash scripts/run_mem0.sh stage2 --jobs 6 --judge-jobs 3 --memory-jobs 2
 - Each stream has its own Qdrant Local and SQLite history. The observer
   receives dated sessions, QA predictions and execution trajectories,
   including visible feedback on failures. No reference answers are added.
+  Each LoCoMo session is one add request with named turns in source order.
+  Speaker A uses the user role and speaker B uses the assistant role. The
+  adapter sets the extraction observation date from the conversation, stores
+  it as session metadata and includes it in the ranked text before token
+  budgeting. Existing flat-session checkpoints are incompatible.
   Mem0 decides whether to extract facts. A valid empty list records no writes.
 - Mem0 2.2.1 uses its native additive extraction prompt with Qwen/Qwen3-14B
   at temperature 0 and thinking disabled. The base install omits optional

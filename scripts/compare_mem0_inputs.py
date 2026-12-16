@@ -52,18 +52,14 @@ def variants():
 class MeasuredWrite(Mem0):
     def _extract(self, messages, response_format):
         content = messages[-1]["content"]
-        before, sep, tail = content.rpartition("## Observation Date\n")
+        _, _, tail = content.rpartition("## Observation Date\n")
         observed, current = tail.split("\n\n## Current Date\n", 1)
         self.current = current.splitlines()[0]
         self.original_hash = hashlib.sha256(json.dumps(messages).encode()).hexdigest()
         self.observed = self.session_date or observed
-        if self.session_date:
-            messages[-1]["content"] = (
-                before + sep + self.observed + "\n\n## Current Date\n" + current
-            )
-        self.prompt_hash = hashlib.sha256(json.dumps(messages).encode()).hexdigest()
         start = time.monotonic()
         text = super()._extract(messages, response_format)
+        self.prompt_hash = hashlib.sha256(json.dumps(messages).encode()).hexdigest()
         self.seconds = round(time.monotonic() - start, 3)
         self.raw_facts = json.loads(text)["memory"]
         return text
