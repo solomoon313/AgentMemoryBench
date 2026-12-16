@@ -149,25 +149,29 @@ class Mem0:
             raise
 
     def update(self, event: MemoryEvent, *, usage: MemoryUsage):
-        self.usage = usage
-        self.embedding_error = None
         label = f"{event.task} {event.kind}"
         if event.feedback is not None:
             label += f" feedback={event.feedback:g}"
         content = f"[{label}]\n{retrieval.history_text(event)}"
+        self._add(
+            [{"role": "user", "content": content}],
+            {"position": event.position, "task": event.task},
+            usage,
+        )
+
+    def _add(self, messages, metadata, usage):
+        self.usage = usage
+        self.embedding_error = None
+        position = metadata["position"]
         try:
-            result = self.db.add(
-                [{"role": "user", "content": content}],
-                user_id="observer",
-                metadata={"position": event.position, "task": event.task},
-            )
+            result = self.db.add(messages, user_id="observer", metadata=metadata)
             if self.embedding_error:
                 raise self.embedding_error
             usage.actual_writes = len(result["results"])
             # Commit the inactive slot before runner writes .done.json. Keep the
             # previous slot intact in case this copy or the checkpoint is interrupted.
             before = time.monotonic()
-            completed = event.position + 1
+            completed = position + 1
             archive = self.path.parent / "snapshot.zip"
             with ZipFile(archive, "w", compression=ZIP_DEFLATED, compresslevel=1) as out:
                 out.writestr("completed", str(completed))
@@ -177,7 +181,7 @@ class Mem0:
             shutil.copyfile(archive, self.root / f"slot-{completed % 2}.zip")
             usage.snapshot_elapsed_s = round(time.monotonic() - before, 6)
         except Exception as exc:
-            self._restore(event.position)
+            self._restore(position)
             siliconflow.check_account_error(exc.__cause__ or exc, "Mem0")
             raise
 

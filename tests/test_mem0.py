@@ -13,6 +13,24 @@ from agentmemorybench.siliconflow import AccountPaused
 pytestmark = pytest.mark.skipif(find_spec("mem0") is None, reason="install the mem0 extra")
 
 
+def test_dated_writes_resume_and_read_metadata(tmp_path, services):
+    from scripts.compare_mem0_writes import run
+
+    turns = [[{"role": role, "content": "A short message"}] for role in ("user", "assistant")]
+    services["answer"] = {"memory": [{"text": "James likes tennis."}]}
+    first = run(tmp_path, turns[:1], "2022-03-17")
+    assert first["calls"] == 1
+    (tmp_path / "result.json").unlink()
+    services["answer"] = {"memory": [{"text": "John likes running."}]}
+    second = run(tmp_path, turns, "2022-03-17")
+    assert [f["position"] for f in second["facts"]] == [0, 1]
+    assert all(f["date"] == "2022-03-17" for f in second["facts"])
+    assert second["tokens"] == 30
+    assert run(tmp_path, turns, "2022-03-17") == second
+    prompts = [data for url, data in services["calls"] if url.endswith("/completions")]
+    assert len(prompts) == 2 and "James likes tennis" in str(prompts[-1])
+
+
 def test_date_probe_changes_only_observation_date(services):
     from scripts.compare_mem0_inputs import trial
 

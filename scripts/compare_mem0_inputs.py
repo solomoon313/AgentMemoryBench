@@ -49,11 +49,7 @@ def variants():
     return {"A": (flat, None), "B": (turns, None), "C": (flat, INSTRUCTIONS)}
 
 
-class FirstWrite(Mem0):
-    # No existing vectors can enter the prompt. No retrieval benchmarks use this class.
-    def embed_batch(self, texts, memory_action=None):
-        return [[1.0] + [0.0] * 1023 for _ in texts]
-
+class MeasuredWrite(Mem0):
     def _extract(self, messages, response_format):
         content = messages[-1]["content"]
         before, sep, tail = content.rpartition("## Observation Date\n")
@@ -71,6 +67,12 @@ class FirstWrite(Mem0):
         self.seconds = round(time.monotonic() - start, 3)
         self.raw_facts = json.loads(text)["memory"]
         return text
+
+
+class FirstWrite(MeasuredWrite):
+    # No existing vectors can enter the prompt. No retrieval benchmarks use this class.
+    def embed_batch(self, texts, memory_action=None):
+        return [[1.0] + [0.0] * 1023 for _ in texts]
 
 
 def trial(messages, prompt, session_date=None):

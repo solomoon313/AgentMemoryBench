@@ -463,6 +463,25 @@ bash scripts/run_mem0.sh stage2 --jobs 6 --judge-jobs 3 --memory-jobs 2
   and grade are reused. Cost files cover recorded events, not provider billing
   for requests discarded at a restart.
 
+### Compare Mem0 session formats on LoCoMo-6
+
+Run `python -m scripts.compare_mem0_writes` with the Mem0 environment,
+LoCoMo-Refined data and the local BGE-M3 service on port 18081. This
+experiment sends the first public session to SiliconFlow for 195 successful
+Qwen3-14B extractions. It does not use the agent, judge or reranker.
+
+All variants set Observation Date from the session and store that same
+date as metadata. D writes a single observer message. E sends the 37 named
+turns in one request. F writes one turn per request in order. E and F use
+James as user and John as assistant. Each method starts with an empty store
+on each of five repeats. This probe leaves the main B3 protocol unchanged.
+
+Rerun the same command to resume from `outputs/mem0-def`. Each step records
+the extraction, prompt hash, time and usage. Each completed store has a
+`result.json` with the verified facts, source positions and dates. Use a
+fresh `--output` when changing inputs. Compare costs per session since F
+makes 37 calls. Successful request time excludes rate-limit waits.
+
 ### Freeze a schedule
 
 Run `bash scripts/setup_judge.sh` once to install the pinned LoCoMo-Refined
