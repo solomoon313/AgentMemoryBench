@@ -213,6 +213,8 @@ class _Event:
                 self.stage("Recover search", recall, trace["initial"]["messages"][-1]["content"])
                 self.record["search_elapsed_s"] = None
             self.record["restored_terminal_trace"] = True
+            if "error" in trace:
+                self.record["cli_parse_error"] = trace["error"]
         else:
             path = self.stage(
                 f"{self.task} #{index}",

@@ -271,3 +271,59 @@ def test_pair_reuses_b0_without_controller(tmp_path, monkeypatch):
     settings = json.loads((root / "batch.json").read_text())["settings"]
     assert settings["memory"] == ["streamicl", "chunk-rag"]
     assert settings["memory_tokens"] == 16384 and settings["embedding_backend"] == "local"
+
+
+def test_legacy_cli_parse_error_retains_alfworld_limit_and_failed_chunks(
+    tokenizer, tmp_path, monkeypatch
+):
+    token_path, _ = tokenizer
+    root = tmp_path / "run"
+    (root / "traces").mkdir(parents=True)
+    event = dict(kind="execution", task="alfworld-std", index=60)
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps(dict(task="alfworld", history=2, seed=1, events=[event])))
+    turns = [
+        dict(
+            action=dict(role="assistant", content=f"action {i}"),
+            response=dict(finish=False, status="running", reward=0),
+        )
+        for i in range(20)
+    ]
+    trace = dict(
+        task="alfworld-std",
+        index=60,
+        model="test",
+        elapsed_s=60,
+        initial=dict(messages=[dict(role="user", content="task")]),
+        turns=turns,
+        error="Unterminated string starting at: line 1 column 164 (char 163)",
+    )
+    path = root / "traces/alfworld-std-60-123.json"
+    from agentmemorybench.checkpoints import terminal_trace
+
+    path.write_text(json.dumps(trace))
+    assert terminal_trace(root, event, "test") is None
+    turns[-1]["response"].update(status="task error", finish=True)
+    path.write_text(json.dumps(trace))
+    assert terminal_trace(root, event, "test") is None
+    turns[-1]["response"]["status"] = "task limit reached"
+    raw = json.dumps(trace)
+    path.write_text(raw)
+    monkeypatch.setattr(runner, "run_episode", lambda *a, **kw: pytest.fail("unexpected replay"))
+    monkeypatch.setattr(RetrievalMemory, "embed", lambda self, texts, usage: [[1]] * len(texts))
+    runner.run_stream(
+        plan,
+        tmp_path,
+        None,
+        model="test",
+        memory="chunk-rag",
+        tokenizer=token_path,
+        resume_dir=root,
+    )
+    saved = json.loads((root / "checkpoints/000000.done.json").read_text())
+    record = saved["record"]
+    assert record["restored_terminal_trace"] and record["cli_parse_error"] == trace["error"]
+    assert (record["actions"], record["reward"], record["status"]) == (20, 0, "task limit reached")
+    assert record["cost"]["agent_tokens"] is None
+    assert "feedback=0" in saved["entries"][0]["content"]
+    assert path.read_text() == raw

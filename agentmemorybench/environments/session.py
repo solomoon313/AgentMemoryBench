@@ -4,6 +4,13 @@ import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+GRADED_STATUSES = {
+    "completed",
+    "task limit reached",
+    "agent invalid action",
+    "agent validation failed",
+}
+
 if TYPE_CHECKING:
     from .controller import Controller
 

@@ -4,6 +4,7 @@ import json
 from hashlib import sha256
 from pathlib import Path
 
+from .environments.session import GRADED_STATUSES
 from .evaluation.efficiency import memory_metrics
 
 
@@ -38,11 +39,21 @@ def terminal_trace(run: Path, event: dict, model: str):
     found = None
     for candidate in (run / "traces").glob(f"{task}-{event['index']}-*.json"):
         previous = json.loads(candidate.read_text(encoding="utf-8"))
-        if "error" in previous or not previous.get("turns"):
+        if not previous.get("turns"):
             continue
         last = previous["turns"][-1].get("response", {})
-        if not last.get("finish"):
+        if not last.get("finish") or last["status"] not in GRADED_STATUSES:
             continue
+        if "error" in previous:
+            # Older CLI parsers could fail after the Worker had already graded the
+            # episode. Recover only the missing summary, keeping the raw trace intact.
+            if "cli" in previous or not previous["error"].startswith(
+                "Unterminated string starting at:"
+            ):
+                continue
+            previous.setdefault("status", last["status"])
+            previous.setdefault("reward", last["reward"])
+            previous["cli"] = dict(is_error=True, subtype="JSONDecodeError")
         if (
             found is not None
             or previous["task"] != task

@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 from ..environments import TASKS, Controller, Session
 from ..environments.controller import DEFAULT_URL
+from ..environments.session import GRADED_STATUSES
 from .mcp_server import serve_tools
 
 
@@ -112,8 +113,18 @@ def run_claude(
             "exit_code": result.returncode,
             "agent_elapsed_s": round(time.monotonic() - started, 6),
         }
-        for line in result.stdout.splitlines():
-            event = json.loads(line)
+        # Only LF delimits stream-json records. U+2028, U+2029 and U+0085
+        # can occur unescaped inside JSON strings.
+        for number, line in enumerate(result.stdout.split("\n"), 1):
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(
+                    f"Invalid Claude Code stream-json event {number} "
+                    f"(exit={result.returncode}, length={len(line)}): {exc}"
+                ) from exc
             if event["type"] == "system" and event.get("subtype") == "init":
                 for key in ("claude_code_version", "model", "tools", "mcp_servers"):
                     summary[key] = event.get(key)
@@ -207,12 +218,7 @@ def run_episode(
             if session.closed:
                 final = session.turns[-1]["response"]
                 trace.update(status=final["status"], reward=final["reward"])
-                if final["status"] not in {
-                    "completed",
-                    "task limit reached",
-                    "agent invalid action",
-                    "agent validation failed",
-                }:
+                if final["status"] not in GRADED_STATUSES:
                     raise RuntimeError(f"Worker ended with status {final['status']}")
             else:
                 # A normal text exit is the agent's decision. The context manager

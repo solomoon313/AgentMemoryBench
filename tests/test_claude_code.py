@@ -212,7 +212,7 @@ def test_worker_episode(api, monkeypatch, tmp_path, task, tool, key, value, stat
         assert requests[-1][3]["messages"] == [{"role": "assistant", "content": "Final Answer: #0"}]
 
 
-@pytest.mark.parametrize("wrap_up", ["timeout", "error", "success"])
+@pytest.mark.parametrize("wrap_up", ["timeout", "error", "success", "truncated"])
 def test_worker_closes_at_five_even_if_cli_keeps_calling(db, monkeypatch, tmp_path, wrap_up):
     controller, requests, replies = db
     for i in range(1, 5):
@@ -236,6 +236,8 @@ def test_worker_closes_at_five_even_if_cli_keeps_calling(db, monkeypatch, tmp_pa
         asyncio.run(drive(json.loads(config.read_text())["mcpServers"]["amb"]["url"]))
         if wrap_up == "timeout":
             raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        if wrap_up == "truncated":
+            return subprocess.CompletedProcess(command, 1, stdout='{"type":"result","result":"cut')
         result = dict(type="result", subtype=wrap_up, is_error=wrap_up == "error", result="Done")
         return subprocess.CompletedProcess(
             command, int(result["is_error"]), stdout=json.dumps(result)
@@ -435,3 +437,42 @@ def test_missing_worker_reply_is_still_an_error(db, monkeypatch, tmp_path):
     monkeypatch.setattr("agentmemorybench.agents.claude_code.run_claude", answer)
     with pytest.raises(RuntimeError, match="Missing worker response"):
         run_episode(controller, 0, tmp_path, model="test")
+
+
+def test_stream_json_only_splits_on_lf(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:18080")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "local")
+    answer = "first\u2028second\u2029third\u0085last"
+    event = dict(type="result", subtype="success", is_error=False, result=answer)
+    stdout = '{"type":"system"}\r\n' + json.dumps(event, ensure_ascii=False) + "\n"
+    monkeypatch.setattr(
+        subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, stdout)
+    )
+    result = run_claude(
+        None, model="test", effort="medium", executable="claude", timeout=60, question="What?"
+    )
+    assert result["result"] == answer
+
+
+def test_invalid_cli_json_retries_before_grading(monkeypatch, tmp_path):
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:18080")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "local")
+    plan = tmp_path / "plan.json"
+    plan.write_text(
+        json.dumps(
+            dict(
+                task="db", history=6, seed=1, events=[dict(kind="qa", qa_id="a", question="What?")]
+            )
+        )
+    )
+    replies = iter(
+        [
+            '{"type":"result","result":"cut',
+            json.dumps(dict(type="result", subtype="success", is_error=False, result="ok")),
+        ]
+    )
+    monkeypatch.setattr(
+        subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, next(replies))
+    )
+    run = run_stream(plan, tmp_path, None, model="test", memory="none", retries=1)
+    assert json.loads((run / "predictions.jsonl").read_text())["predicted_answer"] == "ok"
