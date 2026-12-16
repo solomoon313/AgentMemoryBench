@@ -6,7 +6,36 @@ from types import SimpleNamespace
 
 import pytest
 
-from scripts.fix_os_shell import patch, wait_for_worker
+from scripts.fix_os_shell import patch, patch_login, wait_for_worker
+
+
+def test_login_start_uses_a_separate_persistent_shell():
+    from unittest.mock import AsyncMock
+
+    original = """class OSInteraction:
+    async def start(self, container, config):
+        if config.start:
+            if True:
+                start = await container.execute(config.start[1])
+                return start.exit_code
+"""
+    scope = {}
+    exec(patch_login(original), scope)
+    worker = scope["OSInteraction"]()
+    container = SimpleNamespace(
+        container_id="test",
+        execute_independent=AsyncMock(return_value=(0, b"", b"")),
+        controller=SimpleNamespace(create_shell=AsyncMock()),
+        execute=AsyncMock(return_value=SimpleNamespace(exit_code=0)),
+    )
+    config = SimpleNamespace(start=("bash", "prepare && su - jack"))
+    assert asyncio.run(worker.start(container, config)) is None
+    container.execute_independent.assert_awaited_once_with(("bash", "prepare"))
+    container.controller.create_shell.assert_awaited_once_with("test", shell="su - jack")
+    container.execute.assert_not_called()
+    config.start = ("bash", "var=3.14")
+    assert asyncio.run(worker.start(container, config)) == 0
+    container.execute.assert_awaited_once_with("var=3.14")
 
 
 def test_wait_for_new_worker_heartbeat(monkeypatch):

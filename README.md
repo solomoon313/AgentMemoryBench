@@ -257,7 +257,19 @@ Resumed totals cover completed events and any reused answer, excluding
 downtime and discarded attempts. For one standalone B0 stream, pass
 `--resume-dir PATH` to `agentmemorybench.runner` to enable the same checkpoints.
 
-### OS sample 55 on DSW
+### OS user switching on DSW (1.1 to 1.2)
+
+With the batch stopped and OS 1.1 installed, run `bash scripts/upgrade_os.sh --login`.
+The N4 task (index 25 on the original DSW instance) ends its startup script
+with `su - jack`. A login shell stays open, so the parent shell never emits
+the completion marker. Version 1.2 runs the preparation separately, then
+opens the persistent TTY as Jack. Task files and grading stay unchanged.
+The upgrade compares all 144 file/row mappings, tests the user, directory,
+file permissions and shell, then verifies sample 55. The previous deployment
+files live in `before-os-1.2/`. Use `--login rollback` to revert to 1.1 or
+`--login --reuse` to retry the switch after the 1.2 archive has been saved.
+
+### OS sample 55 on DSW (1.0 to 1.1)
 
 For new runs, stop the batch and run `bash scripts/upgrade_os.sh` from the
 checkout. This builds `agentmemorybench/os:1.1` from local 1.0, fixes sample

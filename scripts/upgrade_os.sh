@@ -5,10 +5,21 @@ cd "$(dirname "$0")/.."
 repo=$PWD
 root=/mnt/data/AgentMemoryBench
 base=agentmemorybench/os:1.0
-tag=agentmemorybench/os:1.1
+version=1.1
+build_args=()
+check_args=()
+if [[ ${1:-} == --login ]]; then
+    shift
+    base=agentmemorybench/os:1.1
+    version=1.2
+    build_args=(--login)
+    check_args=(--login)
+fi
+tag=agentmemorybench/os:$version
+part=os-$version
 service=os-interaction-std
 worker=agentmemorybench-os-interaction-std-1
-saved="$root/before-os-1.1"
+saved="$root/before-$part"
 tmp=$(mktemp -d /mnt/workspace/amb-os.XXXXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT
 export PYTHONPATH="$repo"
@@ -33,52 +44,62 @@ restore_os() {
 idle
 if [[ ${1:-} == rollback ]]; then
     restore_os
-    echo "Restored OS 1.0. Apply the standalone #55 fix again before using 1.0."
+    echo "Restored $base. OS 1.0 requires the standalone #55 fix."
     exit
 fi
 if [[ $(docker inspect -f '{{.Config.Image}}' "$worker") == "$tag" ]]; then
-    "$py" -m scripts.fix_os_shell check
+    "$py" -m scripts.fix_os_shell check "${check_args[@]}"
     exit
 fi
-echo "[1/4] Prepare deployment files and preserve OS 1.0"
+echo "[1/4] Prepare deployment files and preserve $base"
 grep -qF "image: $base" compose.yml
-grep -qF 'for part in core webshop alfworld; do' start.sh
-grep -qF 'for part in core alfworld webshop; do' backup.sh
-grep -qF 'case "$part" in' backup.sh
 mkdir -p "$saved"
 cp -n "${files[@]}" "$saved/"
-sed 's|image: agentmemorybench/os:1\.0$|image: agentmemorybench/os:1.1|' compose.yml > "$tmp/compose.yml"
+sed "s|image: $base$|image: $tag|" compose.yml > "$tmp/compose.yml"
 grep -qF "image: $tag" "$tmp/compose.yml"
-sed 's/for part in core webshop alfworld;/for part in core os-1.1 webshop alfworld;/' start.sh > "$tmp/start.sh"
-sed -e 's/for part in core alfworld webshop;/for part in core os-1.1 alfworld webshop;/' \
-    -e '/case "$part" in/a\        os-1.1) tags=(agentmemorybench/os:1.1) ;;' backup.sh > "$tmp/backup.sh"
+if [[ $version == 1.2 ]]; then
+    "$py" -m scripts.fix_os_shell order > "$tmp/order.json"
+    cp "$tmp/order.json" "$saved/order.json"
+    check_args+=(--order "$tmp/order.json")
+    grep -qF 'core os-1.1 webshop' start.sh
+    grep -qF 'os-1.1) tags=(agentmemorybench/os:1.1)' backup.sh
+    sed 's/os-1\.1/os-1.2/g' start.sh > "$tmp/start.sh"
+    sed 's/os-1\.1/os-1.2/g;s|agentmemorybench/os:1\.1|agentmemorybench/os:1.2|g' backup.sh > "$tmp/backup.sh"
+else
+    grep -qF 'for part in core webshop alfworld; do' start.sh
+    grep -qF 'for part in core alfworld webshop; do' backup.sh
+    grep -qF 'case "$part" in' backup.sh
+    sed 's/for part in core webshop alfworld;/for part in core os-1.1 webshop alfworld;/' start.sh > "$tmp/start.sh"
+    sed -e 's/for part in core alfworld webshop;/for part in core os-1.1 alfworld webshop;/' \
+        -e '/case "$part" in/a\        os-1.1) tags=(agentmemorybench/os:1.1) ;;' backup.sh > "$tmp/backup.sh"
+fi
 bash -n "$tmp/start.sh"
 bash -n "$tmp/backup.sh"
 docker compose --project-directory "$root" -f "$tmp/compose.yml" config --quiet
 
 if [[ ${1:-} == --reuse ]]; then
-    echo "[2/4] Reuse the verified OS 1.1 archive"
-    test -s images/os-1.1.tar.gz
-    grep -Fxq "$tag" images/os-1.1.txt
+    echo "[2/4] Reuse the verified $part archive"
+    test -s "images/$part.tar.gz"
+    grep -Fxq "$tag" "images/$part.txt"
     echo "[3/4] Check local image, loading from OSS only if missing"
-    docker image inspect "$tag" >/dev/null 2>&1 || docker load -i images/os-1.1.tar.gz
+    docker image inspect "$tag" >/dev/null 2>&1 || docker load -i "images/$part.tar.gz"
 else
-    echo "[2/4] Build from the local OS 1.0 image"
-    "$py" -m scripts.fix_os_shell build
-    echo "[3/4] Save, verify and load only the OS 1.1 archive"
-    docker save "$tag" | gzip -1 > "$tmp/os-1.1.tar.gz"
-    cp "$tmp/os-1.1.tar.gz" images/
-    cmp "$tmp/os-1.1.tar.gz" images/os-1.1.tar.gz
-    docker load -i images/os-1.1.tar.gz
-    printf '%s\n' "$tag" > images/os-1.1.txt
+    echo "[2/4] Build from $base"
+    "$py" -m scripts.fix_os_shell build --base "$base" --tag "$tag" "${build_args[@]}"
+    echo "[3/4] Save, verify and load only the $part archive"
+    docker save "$tag" | gzip -1 > "$tmp/$part.tar.gz"
+    cp "$tmp/$part.tar.gz" images/
+    cmp "$tmp/$part.tar.gz" "images/$part.tar.gz"
+    docker load -i "images/$part.tar.gz"
+    printf '%s\n' "$tag" > "images/$part.txt"
 fi
 id=$(docker image inspect -f '{{.Id}}' "$tag")
 echo "[4/4] Switch only the OS worker and test through the controller"
 idle
 cp "$tmp"/{compose.yml,start.sh,backup.sh} .
 if switch_os && [[ $(docker inspect -f '{{.Image}}' "$worker") == "$id" ]] &&
-   "$py" -m scripts.fix_os_shell check; then
-    echo "PASS $tag $id | backup $root/images/os-1.1.tar.gz"
+   "$py" -m scripts.fix_os_shell check "${check_args[@]}"; then
+    echo "PASS $tag $id | backup $root/images/$part.tar.gz"
 else
     log="$saved/failed-$(date +%Y%m%d-%H%M%S).log"
     {
@@ -86,7 +107,7 @@ else
         docker logs --tail 60 agentmemorybench-controller-1 || true
     } > "$log" 2>&1 || true
     echo "Diagnostic log: $log"
-    echo "OS 1.1 verification failed. Restoring OS 1.0 and previous scripts."
+    echo "$part verification failed. Restoring $base and previous scripts."
     restore_os
     exit 1
 fi

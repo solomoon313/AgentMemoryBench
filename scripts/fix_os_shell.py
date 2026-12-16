@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import inspect
+import json
 import subprocess
 import tempfile
 import time
@@ -13,6 +14,46 @@ from agentmemorybench.environments.session import tool_observations
 from scripts import fix_os55
 
 SOURCE = "/usr/local/lib/python3.10/site-packages/agentrl/worker/environment/docker.py"
+TASK = "/app/src/server/tasks/os_interaction/task.py"
+LOGIN_TASK = "execute ~/test and get the output."
+
+
+def patch_login(raw: str) -> str:
+    """N4's login must own the interactive stream, not block its parent shell."""
+    line = "                start = await container.execute(config.start[1])"
+    if raw.count(line) != 1:
+        raise ValueError("Unexpected OS worker startup implementation")
+    updated = raw.replace(
+        line,
+        """                if config.start[1].endswith(" && su - jack"):
+                    setup, login = config.start[1].rsplit(" && ", 1)
+                    code, _, stderr = await container.execute_independent(("bash", setup))
+                    if code != 0:
+                        raise RuntimeError(f"Login setup failed: {stderr!r}")
+                    await container.controller.create_shell(container.container_id, shell=login)
+                    return None
+"""
+        + line,
+    )
+    compile(updated, TASK, "exec")
+    return updated
+
+
+def task_order(container):
+    # Mirror OSInteraction's glob order. Never sort, since the IDs are positional.
+    script = """
+import glob, json
+order=[]
+for d in range(1,8):
+    for path in glob.glob(f'/app/data/os_interaction/data/{d}/*.json'):
+        data=json.load(open(path))
+        for i,_ in enumerate(data if isinstance(data,list) else [data]):
+            order.append([path,i])
+print(json.dumps(order))
+"""
+    return json.loads(
+        subprocess.check_output(["docker", "exec", container, "python", "-c", script])
+    )
 
 
 class Shell:
@@ -69,13 +110,19 @@ def patch(raw):
     return updated
 
 
-def build(base, tag):
+def build(base, tag, login=False):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        for source, target, transform in [
-            (SOURCE, "docker.py", patch),
-            (fix_os55.DATA, "new.json", fix_os55.patch),
-        ]:
+        changes = (
+            [(TASK, "task.py", patch_login)]
+            if login
+            else [
+                (SOURCE, "docker.py", patch),
+                (fix_os55.DATA, "new.json", fix_os55.patch),
+            ]
+        )
+        dockerfile = f"FROM {base}\n"
+        for source, target, transform in changes:
             raw = subprocess.check_output(
                 [
                     "docker",
@@ -92,8 +139,9 @@ def build(base, tag):
                 encoding="utf-8",
             )
             (folder / target).write_text(transform(raw), encoding="utf-8")
+            dockerfile += f"COPY {target} {source}\n"
         (folder / "Dockerfile").write_text(
-            f"FROM {base}\nCOPY docker.py {SOURCE}\nCOPY new.json {fix_os55.DATA}\n"
+            dockerfile + f"RUN python -m py_compile {TASK}\n"
             'RUN python -c "from agentrl.worker.environment.docker import DockerEnvironmentController as D; assert D._run_shell_command"\n',
             encoding="utf-8",
         )
@@ -102,7 +150,7 @@ def build(base, tag):
         )
 
 
-def probe(controller):
+def probe(controller, index=55):
     # Use fresh, unrelated commands. Never submit an answer or touch experiment files.
     checks = [
         ("printf '%s' short", "short"),
@@ -111,10 +159,14 @@ def probe(controller):
         ("printf 'root@demo:/# '; printf 'stderr' >&2", "root@demo:/# stderr"),
         ("printf '%s' final", "final"),
     ]
-    with controller.start_sample("os-std", 55) as session:
-        if fix_os55.QUESTION not in session.messages[-1]["content"]:
-            raise RuntimeError("Unexpected OS #55 task mapping")
-        checks.insert(0, ("command -v sudo >/dev/null || echo absent", "absent"))
+    with controller.start_sample("os-std", index) as session:
+        question = fix_os55.QUESTION if index == 55 else LOGIN_TASK
+        if question not in session.messages[-1]["content"]:
+            raise RuntimeError(f"Unexpected OS #{index} task mapping")
+        if index == 55:
+            checks.insert(0, ("command -v sudo >/dev/null || echo absent", "absent"))
+        else:
+            checks.insert(0, ('id -un; pwd; stat -c "%U %a" ~/test', "jack\n/home/jack\njack 0"))
         for script, expected in checks:
             session.call_tool("bash_action", script=script)
             messages = tool_observations(session.turns[-1])
@@ -127,7 +179,7 @@ def probe(controller):
                 raise RuntimeError("OS shell probe failed")
     for _ in range(30):
         if session.session_id not in controller.list_sessions():
-            print("PASS OS #55 + shell | session released | no model calls")
+            print(f"PASS OS #{index} + shell | session released | no model calls")
             return
         time.sleep(1)
     raise RuntimeError("Probe session still active")
@@ -175,17 +227,30 @@ else:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["build", "check"])
+    parser.add_argument("mode", choices=["build", "check", "order"])
+    parser.add_argument("--login", action="store_true")
+    parser.add_argument("--order", type=Path)
     parser.add_argument("--base", default="agentmemorybench/os:1.0")
     parser.add_argument("--tag", default="agentmemorybench/os:1.1")
     args = parser.parse_args()
-    if args.mode == "build":
+    if args.mode == "order":
+        print(json.dumps(task_order(fix_os55.WORKER)))
+    elif args.mode == "build":
         if args.base == args.tag:
             parser.error("Use a new tag to preserve the base image.")
-        build(args.base, args.tag)
+        build(args.base, args.tag, args.login)
     else:
         controller = Controller()
         wait_for_worker(controller)
+        if args.login:
+            order = task_order(fix_os55.WORKER)
+            if args.order and order != json.loads(args.order.read_text()):
+                raise SystemExit("OS task order changed. Refusing to mix sample IDs.")
+            if len(order) != 144:
+                raise SystemExit("Unexpected OS task count")
+            index = order.index(["/app/data/os_interaction/data/4/N4.json", 0])
+            print(f"OS task order verified | {len(order)} tasks | N4.json = #{index}")
+            probe(controller, index)
         probe(controller)
 
 
