@@ -17,6 +17,8 @@ class MemoryUsage:
     llm_output_tokens: int | None = 0
     embedding_calls: int | None = 0
     embedding_tokens: int | None = 0
+    rerank_calls: int = 0
+    rerank_tokens: int = 0
     actual_writes: int | None = None
 
     def add_llm(self, input_tokens: int | None, output_tokens: int | None) -> None:

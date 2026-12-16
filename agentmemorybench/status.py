@@ -19,6 +19,7 @@ FIELDS = (
     "agent_tokens",
     "memory_llm_tokens",
     "embedding_tokens",
+    "rerank_tokens",
     "judge_calls",
     "action_count",
     "actual_writes",
@@ -294,8 +295,8 @@ class Monitor:
                 "",
                 "### Pooled targets",
                 "",
-                "| Memory | QA | Execution | CSR | Agent tokens | Memory LLM | Embedding | Judge calls | Steps/exec | Seconds/target |",
-                "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+                "| Memory | QA | Execution | CSR | Agent tokens | Memory LLM | Embedding | Rerank | Judge calls | Steps/exec | Seconds/target |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
             ]
         )
         memory = [
@@ -316,7 +317,7 @@ class Monitor:
                 return f"{s[key] / divisor:.2f}" if divisor else "—"
 
             lines.append(
-                f"| {m} | {s['correct']}/{s['qa']} | {s['successes']}/{s['execution']} | {ratio(s['correct'] + s['successes'], n)} | {metric('agent_tokens')} | {metric('memory_llm_tokens')} | {metric('embedding_tokens')} | {metric('judge_calls')} | {metric('action_count', s['execution'])} | {metric('elapsed_s', n)} |"
+                f"| {m} | {s['correct']}/{s['qa']} | {s['successes']}/{s['execution']} | {ratio(s['correct'] + s['successes'], n)} | {metric('agent_tokens')} | {metric('memory_llm_tokens')} | {metric('embedding_tokens')} | {metric('rerank_tokens')} | {metric('judge_calls')} | {metric('action_count', s['execution'])} | {metric('elapsed_s', n)} |"
             )
             searches = s["search_calls"]
             memory.append(
@@ -345,8 +346,15 @@ class Monitor:
                     "## Resume after exit",
                     "",
                     "~~~bash",
-                    "cd /mnt/workspace/AgentMemoryBench",
-                    "source .venv/bin/activate",
+                    "cd " + shlex.quote(str(Path(__file__).resolve().parents[1])),
+                    "source .venv-mem0/bin/activate"
+                    if "mem0" in methods
+                    else "source .venv/bin/activate",
+                    *(
+                        ["export AMB_BGE_TOKENIZER=/opt/llm-serving/models/bge-m3/tokenizer.json"]
+                        if "mem0" in methods
+                        else []
+                    ),
                     'export PATH="$PWD/.venv/node_modules/.bin:$PATH"',
                     "export ANTHROPIC_BASE_URL=http://127.0.0.1:18080 ANTHROPIC_API_KEY=local",
                     "python -u -m agentmemorybench.batch " + shlex.join(sys.argv[1:]),

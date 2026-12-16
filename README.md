@@ -398,6 +398,63 @@ To run a single method, pass `--memory streamicl` or `--memory chunk-rag`
 and a fresh `--output` to the launcher. For the standalone runner, use
 the same method names and supply `--tokenizer /path/to/tokenizer.json`.
 
+### B3 personal memory with Mem0 OSS
+
+Use the existing DSW Claude CLI, LoCoMo-Refined checkout, Qwen agent and
+Transformers BGE-M3 service. Setup installs Mem0 in a separate Python
+environment. It copies the standalone reranker launcher and server to OSS.
+Check available GPU memory before starting the extra process. The server
+accepts `cpu` instead of `cuda:1` if the GPUs are busy.
+
+```bash
+cd /mnt/workspace/AgentMemoryBench
+bash scripts/run_mem0.sh setup
+nvidia-smi --query-gpu=index,memory.free,utilization.gpu --format=csv
+bash /mnt/data/llm-serving/bge_reranker.sh serve cuda:1
+```
+
+In a second terminal, run the local reranker check. The following Mem0
+check sends one synthetic dialogue to SiliconFlow for extraction, reopens
+the database and searches it. Smoke sends real benchmark events to the
+same provider. Enter the key at the hidden prompt or use SILICONFLOW_API_KEY.
+
+```bash
+cd /mnt/workspace/AgentMemoryBench
+bash /mnt/data/llm-serving/bge_reranker.sh check
+bash scripts/run_mem0.sh check
+bash scripts/run_mem0.sh smoke --jobs 1 --judge-jobs 1
+```
+
+The formal batches copy the existing B012 plans for each suite on first
+launch. Freeze B012 for the corresponding suite first. B3 writes under
+`/mnt/data/AgentMemoryBench/outputs/qwen38-27b/online/fixed/b3`.
+
+```bash
+bash scripts/run_mem0.sh stage1 --jobs 6 --judge-jobs 3
+bash scripts/run_mem0.sh stage2 --jobs 6 --judge-jobs 3
+```
+
+- Each stream has its own Qdrant Local and SQLite history. The observer
+  receives dated sessions, QA predictions and execution trajectories,
+  including visible feedback on failures. No reference answers are added.
+  Mem0 decides whether to extract facts. A valid empty list records no writes.
+- Mem0 2.2.1 uses its native additive extraction prompt with Qwen/Qwen3-14B
+  at temperature 0 and thinking disabled. The base install omits optional
+  spaCy and fastembed features. It uses 1024-dimensional BGE-M3 vectors.
+  Long lookup inputs keep up to 8190 BGE content tokens in the DSW launcher.
+- Search requests up to 30 candidates at threshold 0. BGE-reranker-v2-m3
+  scores each pair using at most 1024 tokens on port 18082. The shared
+  16,384-token budget applies to the ranked text supplied to Claude.
+  Reranking failures propagate to the runner. Rerank tokens are reported
+  separately from embedding and generative tokens.
+- Judge and extraction share the same concurrency limit within one batch.
+  A rejected key, exhausted balance or exhausted retries pause the batch.
+  Repeat the same command to resume. Two alternating ZIP snapshots in
+  each run's `memory/` preserve the state matching the last done checkpoint.
+  An interrupted write can repeat extraction. An already saved prediction
+  and grade are reused. Cost files cover recorded events, not provider billing
+  for requests discarded at a restart.
+
 ### Freeze a schedule
 
 Run `bash scripts/setup_judge.sh` once to install the pinned LoCoMo-Refined

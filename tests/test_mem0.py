@@ -1,0 +1,186 @@
+"""Real Mem0 and local Qdrant, no remote model calls."""
+
+import json
+from importlib.util import find_spec
+import threading
+
+import pytest
+
+from agentmemorybench.memories.base import MemoryEvent, MemoryQuery, MemoryUsage
+from agentmemorybench.memories.mem0.memory import Mem0
+from agentmemorybench.evaluation.locomo import JudgePaused
+
+pytestmark = pytest.mark.skipif(find_spec("mem0") is None, reason="install the mem0 extra")
+
+
+@pytest.fixture
+def services(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from agentmemorybench.memories.mem0 import memory
+
+    monkeypatch.setenv("SILICONFLOW_API_KEY", "test")
+    calls = []
+    facts = [{"text": "James plays tennis"}, {"text": "James has a dog"}]
+    state = dict(answer={"memory": facts}, calls=calls, error=None, bad_rank=False)
+
+    def reply(path, data):
+        calls.append((path, data))
+        if path == "/v1/embeddings":
+            result = dict(
+                object="list",
+                model=data["model"],
+                usage=dict(prompt_tokens=8, total_tokens=8),
+                data=[
+                    dict(index=i, object="embedding", embedding=[1.0] + [0.0] * 1023)
+                    for i in range(len(data["input"]))
+                ],
+            )
+        elif path == "/v1/chat/completions":
+            if state["error"]:
+                return state["error"], {"error": {"message": "failed"}}
+            result = dict(
+                id="one",
+                object="chat.completion",
+                created=1,
+                model=data["model"],
+                choices=[
+                    dict(
+                        index=0,
+                        finish_reason="stop",
+                        message=dict(role="assistant", content=json.dumps(state["answer"])),
+                    )
+                ],
+                usage=dict(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+            )
+        else:
+            assert path == "/v1/rerank"
+            if state["bad_rank"]:
+                return 503, {}
+            result = dict(
+                results=[
+                    dict(index=i, relevance_score=score)
+                    for score, i in sorted(
+                        [(0.9 if "dog" in t else 0.1, i) for i, t in enumerate(data["documents"])],
+                        reverse=True,
+                    )
+                ],
+                usage=dict(total_tokens=18),
+            )
+        return 200, result
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            status, body = reply(
+                self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            )
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        url = f"http://127.0.0.1:{server.server_port}/v1"
+        monkeypatch.setattr(memory.locomo, "BASE_URL", url)
+        monkeypatch.setitem(memory.retrieval.ENDPOINTS, "local", url)
+        monkeypatch.setattr(memory, "RERANK_URL", url + "/rerank")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        yield state
+        server.shutdown()
+
+
+def test_mem0_restore(tmp_path, services):
+    slots = threading.BoundedSemaphore(1)
+    bank = Mem0(tmp_path, 0, slots)
+    event = MemoryEvent(
+        0, "locomo", "session", [{"role": "user", "content": "17 March\nJames: tennis and a dog."}]
+    )
+    u = MemoryUsage()
+    bank.update(event, usage=u)
+    assert (u.actual_writes, u.llm_calls, u.llm_input_tokens, u.llm_output_tokens) == (2, 1, 10, 5)
+    assert u.embedding_tokens > 0
+    services["answer"] = {"memory": []}
+    bank.update(
+        MemoryEvent(1, "os-std", "execution", [{"role": "tool", "content": "failed"}], 0),
+        usage=MemoryUsage(),
+    )
+    bank.close()
+    prompts = [data for path, data in services["calls"] if path.endswith("/completions")]
+    assert (
+        len(prompts) == 2
+        and prompts[0]["temperature"] == 0
+        and prompts[0]["enable_thinking"] is False
+    )
+    assert "James: tennis" in str(prompts[0]) and "feedback=0" in str(prompts[1])
+    assert slots.acquire(blocking=False)
+    slots.release()
+    # Simulate a crash after copying snapshot 2 but before its .done.json.
+    bank = Mem0(tmp_path, 1, slots)
+    query = MemoryQuery(1, "locomo", "What pet?")
+    u = MemoryUsage()
+    items = bank.search(query, usage=u)
+    assert [i.content for i in items] == ["James has a dog", "James plays tennis"]
+    assert all(i.source_positions == (0,) for i in items)
+    assert (u.rerank_calls, u.rerank_tokens) == (1, 18)
+    services["bad_rank"] = True
+    with pytest.raises(Exception, match="503"):
+        bank.search(query, usage=MemoryUsage())
+    services["answer"] = {"wrong": []}
+    with pytest.raises(Exception, match="Invalid Mem0"):
+        bank.update(MemoryEvent(1, "locomo", "qa", [], 0), usage=MemoryUsage())
+    services["error"] = 402
+    with pytest.raises(JudgePaused):
+        bank.update(MemoryEvent(1, "locomo", "qa", [], 0), usage=MemoryUsage())
+    bank.close()
+    (tmp_path / "other").mkdir()
+    other = Mem0(tmp_path / "other", 0)
+    assert other.search(query, usage=MemoryUsage()) == []
+    other.close()
+
+
+def test_runner_resumes_mem0_write_without_regrading(tmp_path, services, monkeypatch):
+    from contextlib import nullcontext
+    from tokenizers import Tokenizer, models
+    from agentmemorybench import runner
+
+    path = tmp_path / "tokenizer.json"
+    Tokenizer(models.WordLevel({"UNK": 0}, unk_token="UNK")).save(str(path))
+    events = [
+        dict(kind="session", session=1, text="James plays tennis and has a dog."),
+        dict(kind="qa", question="Which pet?", qa_id="a"),
+    ]
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps(dict(task="db", history=6, seed=1, events=events)))
+    (tmp_path / "questions.jsonl").write_text("secret-reference")
+    answers, grades = [], []
+
+    def answer(session, *, memory, **kwargs):
+        answers.append(memory)
+        return dict(result="guess", exit_code=0, is_error=False)
+
+    def grade(prediction, *, usage):
+        grades.append(prediction["qa_id"])
+        services["error"] = 503
+        usage["judge_calls"] = 1
+        return dict(llm_score=0, answer="secret-reference")
+
+    monkeypatch.setattr(runner, "online_judge", lambda _, **kwargs: nullcontext(grade))
+    monkeypatch.setattr(runner, "run_claude", answer)
+    pause = threading.Event()
+    run = tmp_path / "run"
+    settings = dict(
+        model="test", memory="mem0", judge=True, tokenizer=path, resume_dir=run, global_pause=pause
+    )
+    with pytest.raises(Exception, match="503"):
+        runner.run_stream(manifest, tmp_path, None, retries=1, **settings)
+    assert pause.is_set() and (run / "checkpoints/000001.ready.json").is_file()
+    assert len([p for p, _ in services["calls"] if p.endswith("/completions")]) == 3
+    pause.clear()
+    services.update(error=None, answer={"memory": [{"text": "The prediction was incorrect."}]})
+    runner.run_stream(manifest, tmp_path, None, **settings)
+    assert grades == ["a"] and len(answers) == 1 and "dog" in answers[0]
+    assert "feedback=0" in str(services["calls"]) and "secret-reference" not in str(
+        services["calls"]
+    )
+    total = json.loads((run / "cost.json").read_text())["total"]
+    assert total["memory_llm_tokens"] == 30 and total["rerank_tokens"] == 18
+    assert total["actual_writes"] == 3 and total["judge_calls"] == 1

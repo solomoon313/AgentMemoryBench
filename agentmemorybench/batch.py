@@ -260,6 +260,8 @@ def report(root: Path, streams: list[str]):
                 successes=cost["execution_successes"],
                 success_rate=cost["execution_successes"] / execution,
                 agent_tokens=cost["total"]["agent_tokens"],
+                memory_llm_tokens=cost["total"].get("memory_llm_tokens", 0),
+                rerank_tokens=cost["total"].get("rerank_tokens", 0),
                 embedding_tokens=cost["total"]["embedding_tokens"],
                 retrieved_items=cost["total"].get("retrieved_items", 0),
                 retrieved_tokens=cost["total"].get("retrieved_tokens", 0),
@@ -277,7 +279,7 @@ def report(root: Path, streams: list[str]):
     with path.open("w", newline="", encoding="utf-8") as file:
         fields = (
             "stream status qa qa_correct qa_accuracy execution successes success_rate "
-            "agent_tokens embedding_tokens retrieved_items retrieved_tokens injected_items "
+            "agent_tokens memory_llm_tokens embedding_tokens rerank_tokens retrieved_items retrieved_tokens injected_items "
             "injected_tokens truncated_tokens truncation_rate writes actions judge_calls wall_elapsed_s"
         ).split()
         writer = csv.DictWriter(file, fieldnames=fields)
@@ -303,7 +305,7 @@ def main():
         "--judge-jobs",
         type=int,
         default=2,
-        help="Maximum concurrent online judge requests across this batch",
+        help="Shared concurrent requests for judging and Mem0 extraction in this batch",
     )
     parser.add_argument("--seeds", type=int, nargs="+")
     parser.add_argument("--retries", type=int, default=5, help="Extra attempts per failed stage")
@@ -381,7 +383,7 @@ def main():
     monitor.write("INITIALIZING")
     failed = []
     if pending:
-        print(f"Concurrency | streams={args.jobs} | judge requests={args.judge_jobs}")
+        print(f"Concurrency | streams={args.jobs} | SiliconFlow slots={args.judge_jobs}")
         worker = partial(
             run_one,
             root=root,

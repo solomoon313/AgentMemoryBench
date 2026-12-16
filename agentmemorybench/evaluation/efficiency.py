@@ -66,6 +66,7 @@ def event_cost(
         for side in ("input", "output")
     )
     cost["embedding_tokens"] = _total([search.embedding_tokens, update.embedding_tokens])
+    cost["rerank_tokens"] = search.rerank_tokens + update.rerank_tokens
     # The memory payload is already part of agent input. Judge and embeddings
     # are reported separately from generative inference.
     cost["inference_tokens"] = _total([cost["agent_tokens"], cost["memory_llm_tokens"]])
