@@ -1,4 +1,4 @@
-"""Build and verify the OS 1.1 image without changing the base image."""
+"""Build and verify versioned OS worker fixes without changing the base image."""
 
 import argparse
 import asyncio
@@ -136,17 +136,29 @@ def patch(raw):
     return updated
 
 
-def build(base, tag, login=False, order=None):
+def patch_stdin(raw):
+    # The tool accepts one complete script. The PTY carries commands, not replies
+    # to interactive prompts. Keep eval in the same shell and redirect only its stdin.
+    marker = "eval {shlex.quote(command)};"
+    if raw.count(marker) != 1:
+        raise ValueError("Unexpected OS 1.2 shell framing")
+    updated = raw.replace(marker, "eval {shlex.quote(command)} </dev/null;")
+    compile(updated, SOURCE, "exec")
+    return updated
+
+
+def build(base, tag, login=False, order=None, stdin_eof=False):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        changes = (
-            [(TASK, "task.py", patch_login)]
-            if login
-            else [
+        if stdin_eof:
+            changes = [(SOURCE, "docker.py", patch_stdin)]
+        elif login:
+            changes = [(TASK, "task.py", patch_login)]
+        else:
+            changes = [
                 (SOURCE, "docker.py", patch),
                 (fix_os55.DATA, "new.json", fix_os55.patch),
             ]
-        )
         if order:
             mapping = json.loads(order.read_text())
             changes.append((CONFIG, "os.yaml", lambda raw: pin_config(raw, mapping)))
@@ -189,10 +201,13 @@ def probe(controller, index=55):
         ("printf '%s' final", "final"),
     ]
     with controller.start_sample("os-std", index) as session:
-        question = fix_os55.QUESTION if index == 55 else LOGIN_TASK
+        question = {55: fix_os55.QUESTION, 54: "dataaccess"}.get(index, LOGIN_TASK)
         if question not in session.messages[-1]["content"]:
             raise RuntimeError(f"Unexpected OS #{index} task mapping")
-        if index == 55:
+        if index == 54:
+            checks.insert(0, ("if read -t 2 reply; then echo input; else echo $?; fi", "1"))
+            checks.insert(1, ("printf 'pipe\\n' | cat; cat <<'END'\ndoc\nEND", "pipe\ndoc"))
+        elif index == 55:
             checks.insert(0, ("command -v sudo >/dev/null || echo absent", "absent"))
         else:
             checks.insert(0, ('id -un; pwd; stat -c "%U %a" ~/test', "jack\n/home/jack\njack 0"))
@@ -257,7 +272,9 @@ else:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["build", "check", "order"])
-    parser.add_argument("--login", action="store_true")
+    upgrade = parser.add_mutually_exclusive_group()
+    upgrade.add_argument("--login", action="store_true")
+    upgrade.add_argument("--stdin-eof", action="store_true")
     parser.add_argument("--order", type=Path)
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--base", default="agentmemorybench/os:1.0")
@@ -271,11 +288,11 @@ def main():
     elif args.mode == "build":
         if args.base == args.tag:
             parser.error("Use a new tag to preserve the base image.")
-        build(args.base, args.tag, args.login, args.order)
+        build(args.base, args.tag, args.login, args.order, args.stdin_eof)
     else:
         controller = Controller()
         wait_for_worker(controller)
-        if args.login:
+        if args.login or args.stdin_eof:
             order = task_order(fix_os55.WORKER)
             if args.order and order != json.loads(args.order.read_text()):
                 raise SystemExit("OS task order changed. Refusing to mix sample IDs.")
@@ -284,6 +301,8 @@ def main():
             index = order.index(["/app/data/os_interaction/data/4/N4.json", 0])
             print(f"OS task order verified | {len(order)} tasks | N4.json = #{index}")
             probe(controller, index)
+        if args.stdin_eof:
+            probe(controller, 54)
         probe(controller)
 
 

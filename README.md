@@ -268,6 +268,19 @@ Resumed totals cover completed events and any reused answer, excluding
 downtime and discarded attempts. For one standalone B0 stream, pass
 `--resume-dir PATH` to `agentmemorybench.runner` to enable the same checkpoints.
 
+### OS command input on DSW (1.2 to 1.3)
+
+Pause the batch and run `bash scripts/upgrade_os.sh --stdin-eof` with the
+1.2 worker and its saved task order. The OS tool accepts a complete script
+with no channel for interactive replies. Version 1.3 gives each script EOF
+on standard input, so commands such as `rm` on a write-protected file can
+return a permission error without waiting for keyboard input. Explicit
+pipes and redirections still work. Programs reading /dev/tty directly may
+still time out. Record the worker version when comparing results.
+
+The upgrade checks the frozen order and probes #25, #54 and #55 without
+model calls. Run `bash scripts/upgrade_os.sh --stdin-eof rollback` to revert.
+
 ### OS user switching on DSW (1.1 to 1.2)
 
 With the batch stopped and OS 1.1 installed, run `bash scripts/upgrade_os.sh --login`.

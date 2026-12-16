@@ -115,9 +115,16 @@ class Worker:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Linux PTY integration test")
-def test_persistent_bash():
+@pytest.mark.parametrize("stdin_eof", [False, True])
+def test_persistent_bash(stdin_eof):
+    import inspect
     import pty
-    from scripts.fix_os_shell import Shell
+    from scripts.fix_os_shell import Shell, patch_stdin
+
+    if stdin_eof:
+        scope = {"asyncio": asyncio}
+        exec(patch_stdin(inspect.getsource(Shell)), scope)
+        Shell = scope["Shell"]
 
     pid, fd = pty.fork()
     if not pid:
@@ -147,6 +154,10 @@ def test_persistent_bash():
         assert run('echo "$PWD $x"') == "/tmp 你好\n"
         assert run("printf 'root@demo:/# '; printf stderr >&2") == "root@demo:/# stderr"
         assert run("false") == ""
+        if stdin_eof:
+            assert run("if read -t 2 reply; then echo input; else echo $?; fi") == "1\n"
+            assert run("printf 'pipe\\n' | cat; cat <<'END'\ndoc\nEND") == "pipe\ndoc\n"
+            assert run('echo "$PWD $x"') == "/tmp 你好\n"
         assert run("echo final") == "final\n"
     finally:
         os.close(fd)
