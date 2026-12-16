@@ -52,6 +52,17 @@ The launcher skips KG when the Freebase archive is unavailable. Workers may take
 
 ### Restore the DSW client after a restart
 
+For the two-H20 environment with existing OSS assets, use
+`bash scripts/restore_dsw.sh` or the copy packaged on persistent storage.
+It requires the OSS prefix mounted at `/mnt/data`, the saved deployment
+under `AgentMemoryBench/` and the independent `llm-serving/qwen38.sh`.
+Run once per restart. The script starts local Qwen and BGE services in
+the background, restores the Docker workers, and checks the client.
+Logs are under `/mnt/workspace/amb-restore`. It never launches scored
+experiments. A bundle and `locomo-refined.tar.gz` alongside the script
+can restore the checkout and evaluator without GitHub. Python, npm and
+inference dependencies may still need network access.
+
 Once, from the checkout root, save the installer alongside your deployment scripts on the mounted storage.
 
 ```bash
