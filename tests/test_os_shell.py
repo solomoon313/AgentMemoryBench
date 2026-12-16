@@ -6,7 +6,38 @@ from types import SimpleNamespace
 
 import pytest
 
-from scripts.fix_os_shell import patch, patch_login, wait_for_worker
+from scripts.fix_os_shell import original_order, patch, patch_login, pin_config, wait_for_worker
+
+
+def test_pin_legacy_order_after_docker_recreate(tmp_path):
+    import yaml
+
+    names = "Q09 N225 Q47 N11 Q49 Q49 Q19 N4 Q30 Q30 Q30 Q30 Q30 Q30 N37 N41 N41 N41 N41".split()
+    reference = tmp_path / "os-order.txt"
+    reference.write_text(" ".join(names))
+    rows = [
+        [f"/app/data/os_interaction/data/4/{name}.json", i]
+        for name in reversed(list(dict.fromkeys(names)))
+        for i in range(names.count(name))
+    ]
+    current = [["/app/data/os_interaction/data/1/a.json", i] for i in range(18)] + rows
+    current += [["/app/data/os_interaction/data/7/b.json", i] for i in range(107)]
+    order = original_order(current, reference)
+    assert order[25] == ["/app/data/os_interaction/data/4/N4.json", 0]
+    assert sorted(order) == sorted(current)
+    groups = [
+        dict(problem_file=f"data/os_interaction/data/{d}/*.json", script_dir=str(d))
+        for d in (1, 4, 7)
+    ]
+    raw = yaml.safe_dump({"os-std": {"parameters": {"data_config": {"files": groups}}}})
+    specs = yaml.safe_load(pin_config(raw, order))["os-std"]["parameters"]["data_config"]["files"]
+    assert ["/app/" + item["problem_file"] for item in specs] == [
+        path for path, i in order if i == 0
+    ]
+    assert all(item["script_dir"] == "4" for item in specs[1:-1])
+    reference.write_text(" ".join(names[:-1]))
+    with pytest.raises(ValueError, match="row counts"):
+        original_order(current, reference)
 
 
 def test_login_start_uses_a_separate_persistent_shell():

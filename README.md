@@ -275,10 +275,16 @@ The N4 task (index 25 on the original DSW instance) ends its startup script
 with `su - jack`. A login shell stays open, so the parent shell never emits
 the completion marker. Version 1.2 runs the preparation separately, then
 opens the persistent TTY as Jack. Task files and grading stay unchanged.
-The upgrade compares all 144 file/row mappings, tests the user, directory,
+The upgrade pins the worker's file list using the previous group 4 row
+sequence in `/mnt/data/AgentMemoryBench/recovery/os-order.txt` when available.
+It checks every file and row against the reconstructed mapping, tests the user, directory,
 file permissions and shell, then verifies sample 55. The previous deployment
 files live in `before-os-1.2/`. Use `--login rollback` to revert to 1.1 or
 `--login --reuse` to retry the switch after the 1.2 archive has been saved.
+If the DSW recovery bundle is installed, the successful upgrade backs it
+up and refreshes it from the local rewrite branch. Run
+`bash /mnt/data/AgentMemoryBench/recovery/restore_dsw.sh --check` to check
+the restored environment without relaunching services.
 
 ### OS sample 55 on DSW (1.0 to 1.1)
 

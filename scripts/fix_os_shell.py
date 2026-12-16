@@ -15,6 +15,7 @@ from scripts import fix_os55
 
 SOURCE = "/usr/local/lib/python3.10/site-packages/agentrl/worker/environment/docker.py"
 TASK = "/app/src/server/tasks/os_interaction/task.py"
+CONFIG = "/app/configs/tasks/os.yaml"
 LOGIN_TASK = "execute ~/test and get the output."
 
 
@@ -40,12 +41,14 @@ def patch_login(raw: str) -> str:
 
 
 def task_order(container):
-    # Mirror OSInteraction's glob order. Never sort, since the IDs are positional.
+    # Follow the worker's actual file list, including explicit paths in pinned images.
     script = """
-import glob, json
+import glob, json, os, yaml
+os.chdir('/app')
+files=yaml.safe_load(open('configs/tasks/os.yaml'))['os-std']['parameters']['data_config']['files']
 order=[]
-for d in range(1,8):
-    for path in glob.glob(f'/app/data/os_interaction/data/{d}/*.json'):
+for spec in files:
+    for path in glob.glob(os.path.abspath(spec['problem_file'])):
         data=json.load(open(path))
         for i,_ in enumerate(data if isinstance(data,list) else [data]):
             order.append([path,i])
@@ -54,6 +57,29 @@ print(json.dumps(order))
     return json.loads(
         subprocess.check_output(["docker", "exec", container, "python", "-c", script])
     )
+
+
+def original_order(current, reference):
+    # Only group 4 has multiple files. Repeated stems are rows in the same file.
+    names = reference.read_text().split()
+    rows = {}
+    for path, index in current[18:37]:
+        rows.setdefault(Path(path).stem, []).append([path, index])
+    restored = [row for stem in dict.fromkeys(names) for row in rows.get(stem, [])]
+    if len(current) != 144 or len(restored) != 19 or [Path(p).stem for p, _ in restored] != names:
+        raise ValueError("Saved OS order does not match the current task files and row counts")
+    return current[:18] + restored + current[37:]
+
+
+def pin_config(raw, order):
+    import yaml
+
+    config = yaml.safe_load(raw)
+    data = config["os-std"]["parameters"]["data_config"]
+    groups = {Path(item["problem_file"]).parent: item for item in data["files"]}
+    paths = [Path(p).relative_to("/app") for p, i in order if i == 0]
+    data["files"] = [dict(groups[path.parent], problem_file=path.as_posix()) for path in paths]
+    return yaml.safe_dump(config, sort_keys=False, allow_unicode=True)
 
 
 class Shell:
@@ -110,7 +136,7 @@ def patch(raw):
     return updated
 
 
-def build(base, tag, login=False):
+def build(base, tag, login=False, order=None):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         changes = (
@@ -121,6 +147,9 @@ def build(base, tag, login=False):
                 (fix_os55.DATA, "new.json", fix_os55.patch),
             ]
         )
+        if order:
+            mapping = json.loads(order.read_text())
+            changes.append((CONFIG, "os.yaml", lambda raw: pin_config(raw, mapping)))
         dockerfile = f"FROM {base}\n"
         for source, target, transform in changes:
             raw = subprocess.check_output(
@@ -230,15 +259,19 @@ def main():
     parser.add_argument("mode", choices=["build", "check", "order"])
     parser.add_argument("--login", action="store_true")
     parser.add_argument("--order", type=Path)
+    parser.add_argument("--reference", type=Path)
     parser.add_argument("--base", default="agentmemorybench/os:1.0")
     parser.add_argument("--tag", default="agentmemorybench/os:1.1")
     args = parser.parse_args()
     if args.mode == "order":
-        print(json.dumps(task_order(fix_os55.WORKER)))
+        order = task_order(fix_os55.WORKER)
+        if args.reference:
+            order = original_order(order, args.reference)
+        print(json.dumps(order))
     elif args.mode == "build":
         if args.base == args.tag:
             parser.error("Use a new tag to preserve the base image.")
-        build(args.base, args.tag, args.login)
+        build(args.base, args.tag, args.login, args.order)
     else:
         controller = Controller()
         wait_for_worker(controller)

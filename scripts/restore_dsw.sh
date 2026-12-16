@@ -29,6 +29,7 @@ docker info --format 'Docker {{.ServerVersion}}'
 nvidia-smi --query-gpu=index,name,memory.free --format=csv
 mkdir -p "$logs" /opt/agentmemorybench/freebase
 echo "Local logs: $logs"
+if [[ ${1:-} != --check ]]; then
 echo "[2/5] Restore rewrite checkout"
 bundle=$cache/AgentMemoryBench-rewrite.bundle
 if [[ ! -d "$repo/.git" ]]; then
@@ -91,6 +92,12 @@ failed=0
 wait "$inference" || failed=1
 wait "$backend" || failed=1
 if ((failed)); then echo "Restore incomplete. Check $logs"; exit 1; fi
+else
+    cd "$repo"
+    source .venv/bin/activate
+    bash "$serve/qwen38.sh" check
+    bash "$repo/scripts/bge_m3.sh" check
+fi
 echo "[5/5] Check all five workers, OS task order and Stage 1 checkpoint compatibility"
 python - "$stage" "$cache/os-order.txt" <<'PY'
 import hashlib,json,sys,time
@@ -112,6 +119,9 @@ else:
 print({task:len(workers[task]['indices']) for task in TASKS.values()})
 print('Active sessions:',len(controller.list_sessions()))
 order=task_order(WORKER)
+frozen=Path('/mnt/data/AgentMemoryBench/images/os-1.2.order.json')
+if frozen.exists() and order!=json.loads(frozen.read_text()):
+    sys.exit("OS mapping differs from the recorded 1.2 deployment. Do not resume.")
 print('N4 index:',order.index(['/app/data/os_interaction/data/4/N4.json',0]))
 if (stage/'batch.json').exists():
     # Group 4 contains multiple files whose glob order can change across hosts.

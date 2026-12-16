@@ -58,8 +58,15 @@ cp -n "${files[@]}" "$saved/"
 sed "s|image: $base$|image: $tag|" compose.yml > "$tmp/compose.yml"
 grep -qF "image: $tag" "$tmp/compose.yml"
 if [[ $version == 1.2 ]]; then
-    "$py" -m scripts.fix_os_shell order > "$tmp/order.json"
-    cp "$tmp/order.json" "$saved/order.json"
+    "$py" -m scripts.fix_os_shell order > "$saved/current-order.json"
+    if [[ -s "$root/recovery/os-order.txt" ]]; then
+        "$py" -m scripts.fix_os_shell order --reference "$root/recovery/os-order.txt" > "$tmp/order.json"
+    elif [[ -f "$root/outputs/qwen38-27b/online/fixed/b012/stage1/batch.json" ]]; then
+        echo "Missing recovery/os-order.txt for the saved Stage 1 batch"; exit 1
+    else
+        cp "$saved/current-order.json" "$tmp/order.json"
+    fi
+    build_args+=(--order "$tmp/order.json")
     check_args+=(--order "$tmp/order.json")
     grep -qF 'core os-1.1 webshop' start.sh
     grep -qF 'os-1.1) tags=(agentmemorybench/os:1.1)' backup.sh
@@ -99,6 +106,17 @@ idle
 cp "$tmp"/{compose.yml,start.sh,backup.sh} .
 if switch_os && [[ $(docker inspect -f '{{.Image}}' "$worker") == "$id" ]] &&
    "$py" -m scripts.fix_os_shell check "${check_args[@]}"; then
+    if [[ $version == 1.2 ]]; then
+        cp "$tmp/order.json" "$root/images/os-1.2.order.json"
+        cache="$root/recovery"
+        if [[ -s "$cache/AgentMemoryBench-rewrite.bundle" ]]; then
+            echo "Refresh the persistent recovery bundle for the next DSW restart"
+            git -C "$repo" bundle create "$tmp/AgentMemoryBench-rewrite.bundle" refs/heads/rewrite
+            git -C "$repo" bundle verify "$tmp/AgentMemoryBench-rewrite.bundle"
+            cp -n "$cache"/{AgentMemoryBench-rewrite.bundle,restore_dsw.sh} "$saved/"
+            cp "$tmp/AgentMemoryBench-rewrite.bundle" "$repo/scripts/restore_dsw.sh" "$cache/"
+        fi
+    fi
     echo "PASS $tag $id | backup $root/images/$part.tar.gz"
 else
     log="$saved/failed-$(date +%Y%m%d-%H%M%S).log"
