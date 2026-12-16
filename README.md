@@ -427,7 +427,7 @@ On resume only pending Mem0 streams require the second key.
 cd /mnt/workspace/AgentMemoryBench
 bash /mnt/data/llm-serving/bge_reranker.sh check
 bash scripts/run_mem0.sh check
-bash scripts/run_mem0.sh smoke --jobs 1 --judge-jobs 1
+bash scripts/run_mem0.sh smoke --jobs 1 --judge-jobs 1 --memory-jobs 1
 ```
 
 The formal batches copy the existing B012 plans for each suite on first
@@ -435,8 +435,8 @@ launch. Freeze B012 for the corresponding suite first. B3 writes under
 `/mnt/data/AgentMemoryBench/outputs/qwen38-27b/online/fixed/b3`.
 
 ```bash
-bash scripts/run_mem0.sh stage1 --jobs 6 --judge-jobs 3
-bash scripts/run_mem0.sh stage2 --jobs 6 --judge-jobs 3
+bash scripts/run_mem0.sh stage1 --jobs 6 --judge-jobs 3 --memory-jobs 2
+bash scripts/run_mem0.sh stage2 --jobs 6 --judge-jobs 3 --memory-jobs 2
 ```
 
 - Each stream has its own Qdrant Local and SQLite history. The observer
@@ -452,7 +452,10 @@ bash scripts/run_mem0.sh stage2 --jobs 6 --judge-jobs 3
   16,384-token budget applies to the ranked text supplied to Claude.
   Reranking failures propagate to the runner. Rerank tokens are reported
   separately from embedding and generative tokens.
-- Judge and extraction share the same concurrency limit within one batch.
+- Judge and Mem0 extraction have independent per-batch limits. In the example,
+  up to three judge requests can run alongside two memory LLM requests.
+  `--memory-jobs` defaults to 2 and can change on resume. Local embedding
+  and reranking consume neither slot. Separate batches do not coordinate limits.
   A rejected key, exhausted balance or exhausted retries pause the batch.
   Repeat the same command to resume. Two alternating ZIP snapshots in
   each run's `memory/` preserve the state matching the last done checkpoint.

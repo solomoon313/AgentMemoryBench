@@ -248,7 +248,9 @@ class Monitor:
                 "",
                 f"{args.suite} · Online / Fixed · {args.model} · Claude Code {self.version} · git {self.commit}",
                 "",
-                f"Seeds {', '.join(map(str, args.seeds))} · streams {args.jobs} · judge slots {args.judge_jobs} · retries {args.retries}",
+                f"Seeds {', '.join(map(str, args.seeds))} · streams {args.jobs} · judge slots {args.judge_jobs}"
+                + (f" · memory LLM slots {args.memory_jobs}" if "mem0" in methods else "")
+                + f" · retries {args.retries}",
                 "",
                 "Judge Qwen/Qwen3-14B"
                 + (

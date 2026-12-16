@@ -7,58 +7,18 @@ import os
 import subprocess
 import sys
 from contextlib import closing, contextmanager
-from getpass import getpass
 from pathlib import Path
 
+from .. import siliconflow
+
 SRC = Path(__file__).resolve().parents[2] / ".venv/locomo-refined/src"
-BASE_URL = "https://api.siliconflow.cn/v1"
 MODEL = "Qwen/Qwen3-14B"
-
-
-class JudgePaused(RuntimeError):
-    """The shared judge account needs attention before grading can continue."""
 
 
 def judge_api_key() -> str:
     if not (SRC / "evaluate.py").is_file():
         raise SystemExit("Run bash scripts/setup_judge.sh first.")
-    return siliconflow_api_key("Judge")
-
-
-def siliconflow_api_key(role: str = "Embedding") -> str:
-    env = "MEM0_SILICONFLOW_API_KEY" if role == "Mem0" else "SILICONFLOW_API_KEY"
-    key = os.getenv(env) or getpass(f"{role} SiliconFlow API key (hidden): ")
-    if not key.strip():
-        raise SystemExit(f"{env} is required.")
-    return key.strip()
-
-
-def check_account_error(cause, role="Judge"):
-    status = getattr(cause, "status_code", None)
-    if status == 401:
-        raise JudgePaused(f"{role}: SiliconFlow rejected the API key") from cause
-    if status in (400, 402, 403):
-        message = str(cause).lower()
-        if (
-            status == 402
-            or str(getattr(cause, "code", "")) == "30001"
-            or any(
-                s in message
-                for s in ("insufficient balance", "balance is insufficient", "余额不足")
-            )
-        ):
-            raise JudgePaused(f"{role}: Insufficient SiliconFlow balance") from cause
-        if any(
-            s in message
-            for s in (
-                "invalid api key",
-                "api key expired",
-                "invalid token",
-                "密钥无效",
-                "密钥已过期",
-            )
-        ):
-            raise JudgePaused(f"{role}: SiliconFlow rejected the API key") from cause
+    return siliconflow.api_key("Judge")
 
 
 @contextmanager
@@ -78,7 +38,7 @@ def online_judge(questions: Path, *, judge_slots=None, global_pause=None):
         runtime = evaluate._configure_llm_runtime(
             llm_judge=name,
             evaluator_model=MODEL,
-            evaluator_base_url=BASE_URL,
+            evaluator_base_url=siliconflow.BASE_URL,
             evaluator_api_key=key,
         )
         judge = _get_judge(name)
@@ -112,7 +72,7 @@ def online_judge(questions: Path, *, judge_slots=None, global_pause=None):
     # failure back to the stream instead of nesting two retry loops.
     def defer_retry(state):
         cause = state.outcome.exception()
-        check_account_error(cause)
+        siliconflow.check_account_error(cause, "Judge")
         raise RuntimeError(
             f"LoCoMo judge request failed ({type(cause).__name__}): {cause}"
         ) from cause
@@ -182,7 +142,7 @@ def score(questions: Path, predictions: Path, output: Path) -> None:
         env={
             **os.environ,
             "EVALUATOR_MODEL": MODEL,
-            "EVALUATOR_API_BASE": BASE_URL,
+            "EVALUATOR_API_BASE": siliconflow.BASE_URL,
             "EVALUATOR_API_KEY": judge_api_key(),
         },
         check=True,

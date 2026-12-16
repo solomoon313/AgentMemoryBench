@@ -14,10 +14,11 @@ from functools import partial
 from multiprocessing import get_context
 from pathlib import Path
 
+from . import siliconflow
 from .environments import TASKS, Controller
 from .environments.controller import DEFAULT_URL
 from .environments.locomo import PUBLIC, load_histories
-from .evaluation.locomo import MODEL, judge_api_key, siliconflow_api_key
+from .evaluation.locomo import MODEL, judge_api_key
 from .memories.retrieval import ENDPOINTS
 from .runner import DEFAULT_BUDGET, MEMORIES, StreamPaused, run_stream
 from .scenarios.mixed_stream import DOMAINS, assignments, write_plan
@@ -76,6 +77,7 @@ def run_one(
     updates=None,
     global_pause=None,
     judge_slots=None,
+    memory_slots=None,
 ) -> tuple[str, bool]:
     name = slug if memory == "none" else f"{memory}/{slug}"
     run = root / "runs" / name
@@ -117,6 +119,7 @@ def run_one(
                 progress=progress,
                 global_pause=global_pause,
                 judge_slots=judge_slots,
+                memory_slots=memory_slots,
             )
             status = "complete"
         except StreamPaused:
@@ -126,10 +129,7 @@ def run_one(
             if global_pause is not None:
                 global_pause.set()
             status = "paused"
-            detail = str(exc)
-            for name_env in ("SILICONFLOW_API_KEY", "MEM0_SILICONFLOW_API_KEY"):
-                if key := os.getenv(name_env):
-                    detail = detail.replace(key, "[redacted]")
+            detail = siliconflow.redact(str(exc))
             print(f"{current}: {type(exc).__name__}: {detail}", flush=True)
             failure = f"{type(exc).__name__}: {detail[:350]}"
     if updates is not None:
@@ -137,7 +137,9 @@ def run_one(
     return name, status == "complete"
 
 
-def run_parallel(worker, pending, jobs, plain, completed=0, judge_jobs=2, monitor=None):
+def run_parallel(
+    worker, pending, jobs, plain, completed=0, judge_jobs=2, memory_jobs=2, monitor=None
+):
     """Only the parent writes to the terminal. Reuse a row when a slot opens."""
     from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
     from rich.table import Column
@@ -153,6 +155,7 @@ def run_parallel(worker, pending, jobs, plain, completed=0, judge_jobs=2, monito
             updates=updates,
             global_pause=global_pause,
             judge_slots=manager.BoundedSemaphore(judge_jobs),
+            memory_slots=manager.BoundedSemaphore(memory_jobs),
         )
         # Submit only occupied slots so a global pause leaves queued streams untouched.
         results = [
@@ -306,7 +309,13 @@ def main():
         "--judge-jobs",
         type=int,
         default=2,
-        help="Shared concurrent requests for judging and Mem0 extraction in this batch",
+        help="Maximum concurrent LoCoMo judge requests in this batch",
+    )
+    parser.add_argument(
+        "--memory-jobs",
+        type=int,
+        default=2,
+        help="Maximum concurrent memory LLM requests in this batch (Mem0 extraction)",
     )
     parser.add_argument("--seeds", type=int, nargs="+")
     parser.add_argument("--retries", type=int, default=5, help="Extra attempts per failed stage")
@@ -317,8 +326,14 @@ def main():
     parser.add_argument("--plan-only", action="store_true", help="Freeze plans without model calls")
     args = parser.parse_args()
     seeds = args.seeds or ([1] if args.suite == "smoke" else [1, 2, 3])
-    if args.jobs < 1 or args.judge_jobs < 1 or args.retries < 0 or len(seeds) != len(set(seeds)):
-        parser.error("Use positive --jobs and --judge-jobs, nonnegative retries and distinct seeds")
+    if (
+        min(args.jobs, args.judge_jobs, args.memory_jobs) < 1
+        or args.retries < 0
+        or len(seeds) != len(set(seeds))
+    ):
+        parser.error(
+            "Use positive --jobs, --judge-jobs and --memory-jobs, nonnegative retries and distinct seeds"
+        )
     if len(set(args.memory)) != len(args.memory):
         parser.error("Specify each memory method once")
 
@@ -384,7 +399,11 @@ def main():
     monitor.write("INITIALIZING")
     failed = []
     if pending:
-        print(f"Concurrency | streams={args.jobs} | SiliconFlow slots={args.judge_jobs}")
+        uses_mem0 = any(method == "mem0" for _, method in pending)
+        limits = f"Concurrency | streams={args.jobs} | judge={args.judge_jobs}"
+        if uses_mem0:
+            limits += f" | memory LLM={args.memory_jobs}"
+        print(limits)
         worker = partial(
             run_one,
             root=root,
@@ -398,8 +417,8 @@ def main():
         # LoCoMo-Refined shares a judge client inside each process.
         try:
             os.environ["SILICONFLOW_API_KEY"] = judge_api_key()
-            if any(method == "mem0" for _, method in pending):
-                os.environ["MEM0_SILICONFLOW_API_KEY"] = siliconflow_api_key("Mem0")
+            if uses_mem0:
+                os.environ[siliconflow.MEM0_KEY] = siliconflow.api_key("Mem0")
             outcomes = run_parallel(
                 worker,
                 pending,
@@ -407,6 +426,7 @@ def main():
                 args.plain or not sys.stdout.isatty(),
                 completed=0 if args.resume else len(jobs) - len(pending),
                 judge_jobs=args.judge_jobs,
+                memory_jobs=args.memory_jobs,
                 monitor=monitor,
             )
         except KeyboardInterrupt:

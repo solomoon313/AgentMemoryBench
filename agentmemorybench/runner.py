@@ -9,13 +9,14 @@ from contextlib import closing, nullcontext
 from hashlib import sha256
 from pathlib import Path
 
+from . import siliconflow
 from .agents.claude_code import check_result, run_claude, run_episode
 from .environments import Controller
 from .environments.controller import DEFAULT_URL
 from .environments.session import tool_observations
 from .evaluation.efficiency import event_cost, summarize
 from .evaluation.locomo import MODEL as JUDGE_MODEL
-from .evaluation.locomo import JudgePaused, online_judge, siliconflow_api_key
+from .evaluation.locomo import online_judge
 from .memories import retrieval
 from .memories.mem0 import memory as mem0
 from .memories.base import Memory, MemoryEvent, MemoryItem, MemoryQuery, MemoryUsage
@@ -97,6 +98,7 @@ def run_stream(
     progress: Callable[..., None] | None = None,
     global_pause=None,
     judge_slots=None,
+    memory_slots=None,
 ) -> Path:
     if memory not in MEMORIES:
         raise ValueError(f"Unknown memory method {memory!r}. Available: {MEMORIES}")
@@ -193,7 +195,7 @@ def run_stream(
                 raise StreamPaused
             try:
                 return operation(*args, **kwargs)
-            except (JudgePaused, ValueError, TypeError, KeyError, FileNotFoundError):
+            except (siliconflow.AccountPaused, ValueError, TypeError, KeyError, FileNotFoundError):
                 if global_pause is not None:
                     global_pause.set()
                 raise
@@ -207,9 +209,7 @@ def run_stream(
                 delay = min(2**attempt, 30)
                 message = f"{label} retry {attempt + 1}/{retries}"
                 detail = str(exc).splitlines()[0] if str(exc) else ""
-                for key in ("SILICONFLOW_API_KEY", "MEM0_SILICONFLOW_API_KEY", "ANTHROPIC_API_KEY"):
-                    if secret := os.getenv(key):
-                        detail = detail.replace(secret, "[redacted]")
+                detail = siliconflow.redact(detail)
                 print(
                     f"Event {position + 1} {message} in {delay}s ({type(exc).__name__}): {detail[:250]}",
                     flush=True,
@@ -226,12 +226,12 @@ def run_stream(
     qa_rewards = []
     costs = []
     if memory in RETRIEVERS and embedding_backend == "siliconflow":
-        os.environ["SILICONFLOW_API_KEY"] = siliconflow_api_key()
+        os.environ["SILICONFLOW_API_KEY"] = siliconflow.api_key("Embedding")
     with (
         online_judge(questions, judge_slots=judge_slots, global_pause=global_pause)
         if judge
         else nullcontext() as grade,
-        closing(mem0.Mem0(run, len(completed), judge_slots))
+        closing(mem0.Mem0(run, len(completed), memory_slots))
         if memory == "mem0"
         else nullcontext(bank) as bank,
         (run / "scored.jsonl").open("w", encoding="utf-8") if judge else nullcontext() as scored,

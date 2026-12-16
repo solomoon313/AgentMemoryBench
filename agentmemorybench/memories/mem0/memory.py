@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from ...evaluation import locomo
+from ... import siliconflow
 from .. import retrieval
 from ..base import MemoryEvent, MemoryItem, MemoryQuery, MemoryUsage
 
@@ -32,8 +32,8 @@ class Mem0:
         self.root.mkdir(exist_ok=True)
         self.slots = slots
         self.client = OpenAI(
-            base_url=locomo.BASE_URL,
-            api_key=locomo.siliconflow_api_key("Mem0"),
+            base_url=siliconflow.BASE_URL,
+            api_key=siliconflow.api_key("Mem0"),
             max_retries=0,
             timeout=90,
         )
@@ -175,7 +175,7 @@ class Mem0:
             shutil.copyfile(archive, self.root / f"slot-{completed % 2}.zip")
         except Exception as exc:
             self._restore(event.position)
-            locomo.check_account_error(exc.__cause__ or exc, "Mem0")
+            siliconflow.check_account_error(exc.__cause__ or exc, "Mem0")
             raise
 
     def search(self, query: MemoryQuery, *, usage: MemoryUsage) -> list[MemoryItem]:

@@ -133,7 +133,7 @@ def test_retry_pending_grading_and_rebuild_logs(tmp_path, monkeypatch):
         runner.run_stream(manifest, tmp_path, None, **args)
 
 
-def offline_worker(slug, memory, *, root, updates, global_pause, judge_slots):
+def offline_worker(slug, memory, *, root, updates, global_pause, judge_slots, memory_slots):
     # Spawned processes exercise real checkpoints and progress messages without a model.
     def answer(session, *, question, **kwargs):
         if slug == "inflight":
@@ -147,7 +147,7 @@ def offline_worker(slug, memory, *, root, updates, global_pause, judge_slots):
                 if (root / "answering").exists():
                     if slug == "broken":
                         raise RuntimeError("BadRequestError: Error code: 400")
-                    raise runner.JudgePaused("Insufficient SiliconFlow judge balance")
+                    raise runner.siliconflow.AccountPaused("Insufficient SiliconFlow judge balance")
                 sleep(0.02)
             raise AssertionError("Peer never started answering")
         return dict(llm_score=1)
@@ -167,6 +167,7 @@ def offline_worker(slug, memory, *, root, updates, global_pause, judge_slots):
             updates=updates,
             global_pause=global_pause,
             judge_slots=judge_slots,
+            memory_slots=memory_slots,
         )
 
 
@@ -263,6 +264,24 @@ def test_resume_selects_one_stream(tmp_path, monkeypatch):
     assert run.call_args.kwargs["judge_jobs"] == 2
 
 
+def check_limits(slug, memory, *, updates, judge_slots, memory_slots, global_pause):
+    with judge_slots:
+        assert not judge_slots.acquire(False)
+        assert memory_slots.acquire(False)
+        assert memory_slots.acquire(False)
+        assert not memory_slots.acquire(False)
+        memory_slots.release()
+        memory_slots.release()
+    updates.put((slug, 1, 1, "Saved", "complete", None, None, None))
+    return slug, True
+
+
+def test_independent_memory_limit():
+    assert batch.run_parallel(
+        check_limits, [("probe", "mem0")], jobs=1, plain=True, judge_jobs=1, memory_jobs=2
+    ) == [("probe", True)]
+
+
 def test_mem0_keys_prompt_once_per_pending_batch(tmp_path, monkeypatch):
     from agentmemorybench.evaluation import locomo
 
@@ -273,7 +292,7 @@ def test_mem0_keys_prompt_once_per_pending_batch(tmp_path, monkeypatch):
     monkeypatch.setattr("agentmemorybench.status.hardware", lambda: [])
     prompts = []
     monkeypatch.setattr(
-        locomo,
+        batch.siliconflow,
         "getpass",
         lambda text: prompts.append(text.split()[0]) or text.split()[0] + "-secret",
     )
@@ -283,7 +302,8 @@ def test_mem0_keys_prompt_once_per_pending_batch(tmp_path, monkeypatch):
     plan = folder / "manifest.json"
     plan.write_text('{"events":[]}')
     monkeypatch.setattr(batch, "freeze", lambda *args: [slug])
-    monkeypatch.setattr(batch, "run_parallel", Mock(return_value=[]))
+    run = Mock(return_value=[])
+    monkeypatch.setattr(batch, "run_parallel", run)
     args = [
         "batch",
         "smoke",
@@ -298,14 +318,17 @@ def test_mem0_keys_prompt_once_per_pending_batch(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", args)
     batch.main()
     assert prompts == ["Judge", "Mem0"]
+    assert run.call_args.kwargs["memory_jobs"] == 2
     assert locomo.judge_api_key() == "Judge-secret"
-    assert locomo.siliconflow_api_key("Mem0") == "Mem0-secret"
+    assert batch.siliconflow.api_key("Mem0") == "Mem0-secret"
     monkeypatch.delenv("MEM0_SILICONFLOW_API_KEY")
     monkeypatch.setattr(sys, "argv", [*args, "--resume", slug])
     batch.main()
     assert prompts == ["Judge", "Mem0"]
-    monkeypatch.setattr(sys, "argv", [*args, "--resume", "mem0/" + slug])
+    monkeypatch.setattr(sys, "argv", [*args, "--resume", "mem0/" + slug, "--memory-jobs", "1"])
     batch.main()
+    assert run.call_args.kwargs["memory_jobs"] == 1
+    assert "memory LLM slots 1" in (tmp_path / "smoke/status.md").read_text(encoding="utf-8")
     assert prompts == ["Judge", "Mem0", "Mem0"]
     for path in (tmp_path / "smoke").rglob("*"):
         if path.is_file():

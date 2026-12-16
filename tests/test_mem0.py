@@ -8,7 +8,7 @@ import pytest
 
 from agentmemorybench.memories.base import MemoryEvent, MemoryQuery, MemoryUsage
 from agentmemorybench.memories.mem0.memory import Mem0
-from agentmemorybench.evaluation.locomo import JudgePaused
+from agentmemorybench.siliconflow import AccountPaused
 
 pytestmark = pytest.mark.skipif(find_spec("mem0") is None, reason="install the mem0 extra")
 
@@ -83,7 +83,7 @@ def services(monkeypatch):
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         url = f"http://127.0.0.1:{server.server_port}/v1"
-        monkeypatch.setattr(memory.locomo, "BASE_URL", url)
+        monkeypatch.setattr(memory.siliconflow, "BASE_URL", url)
         monkeypatch.setitem(memory.retrieval.ENDPOINTS, "local", url)
         monkeypatch.setattr(memory, "RERANK_URL", url + "/rerank")
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -131,7 +131,7 @@ def test_mem0_restore(tmp_path, services):
     with pytest.raises(Exception, match="Invalid Mem0"):
         bank.update(MemoryEvent(1, "locomo", "qa", [], 0), usage=MemoryUsage())
     services["error"] = 402
-    with pytest.raises(JudgePaused, match="Mem0"):
+    with pytest.raises(AccountPaused, match="Mem0"):
         bank.update(MemoryEvent(1, "locomo", "qa", [], 0), usage=MemoryUsage())
     bank.close()
     (tmp_path / "other").mkdir()
@@ -142,6 +142,7 @@ def test_mem0_restore(tmp_path, services):
 
 def test_runner_resumes_mem0_write_without_regrading(tmp_path, services, monkeypatch):
     from contextlib import nullcontext
+    from unittest.mock import MagicMock
     from tokenizers import Tokenizer, models
     from agentmemorybench import runner
 
@@ -169,9 +170,17 @@ def test_runner_resumes_mem0_write_without_regrading(tmp_path, services, monkeyp
     monkeypatch.setattr(runner, "online_judge", lambda _, **kwargs: nullcontext(grade))
     monkeypatch.setattr(runner, "run_claude", answer)
     pause = threading.Event()
+    judge_slots, memory_slots = MagicMock(), MagicMock()
     run = tmp_path / "run"
     settings = dict(
-        model="test", memory="mem0", judge=True, tokenizer=path, resume_dir=run, global_pause=pause
+        model="test",
+        memory="mem0",
+        judge=True,
+        tokenizer=path,
+        resume_dir=run,
+        global_pause=pause,
+        judge_slots=judge_slots,
+        memory_slots=memory_slots,
     )
     with pytest.raises(Exception, match="503"):
         runner.run_stream(manifest, tmp_path, None, retries=1, **settings)
@@ -187,3 +196,5 @@ def test_runner_resumes_mem0_write_without_regrading(tmp_path, services, monkeyp
     total = json.loads((run / "cost.json").read_text())["total"]
     assert total["memory_llm_tokens"] == 30 and total["rerank_tokens"] == 18
     assert total["actual_writes"] == 3 and total["judge_calls"] == 1
+    assert memory_slots.__enter__.call_count == memory_slots.__exit__.call_count == 4
+    judge_slots.__enter__.assert_not_called()

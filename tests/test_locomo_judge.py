@@ -29,7 +29,7 @@ def test_consecutive_streams_close_online_clients(tmp_path, monkeypatch):
 
 def local_worker(slug, memory, *, root, endpoint, **options):
     with (
-        patch.object(locomo, "BASE_URL", endpoint),
+        patch.object(locomo.siliconflow, "BASE_URL", endpoint),
         patch.object(
             runner, "run_claude", return_value=dict(result="navy", exit_code=0, is_error=False)
         ),
@@ -91,7 +91,7 @@ def test_judge_limit_shared_across_streams_and_references(tmp_path, monkeypatch)
 @pytest.mark.parametrize("label,expected", [("CORRECT", 1), ("WRONG", 0)])
 def test_refined_evaluator(api, tmp_path, monkeypatch, label, expected):
     controller, requests, replies = api
-    monkeypatch.setattr(locomo, "BASE_URL", controller.base_url)
+    monkeypatch.setattr(locomo.siliconflow, "BASE_URL", controller.base_url)
     monkeypatch.setenv("SILICONFLOW_API_KEY", "test-only")
     message = {"role": "assistant", "content": json.dumps({"label": label})}
     replies.extend([(200, {"choices": [{"index": 0, "message": message}]}, None)] * 2)
@@ -145,7 +145,9 @@ def test_refined_evaluator(api, tmp_path, monkeypatch, label, expected):
         replies.append((200, response, None))
     monkeypatch.delenv("SILICONFLOW_API_KEY")
     prompts = []
-    monkeypatch.setattr(locomo, "getpass", lambda prompt: prompts.append(prompt) or "test-only")
+    monkeypatch.setattr(
+        locomo.siliconflow, "getpass", lambda prompt: prompts.append(prompt) or "test-only"
+    )
     questions.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
     with locomo.online_judge(questions) as grade:
         assert len(prompts) == 1
@@ -167,7 +169,7 @@ def test_refined_evaluator(api, tmp_path, monkeypatch, label, expected):
 @pytest.mark.skipif(not (locomo.SRC / "evaluate.py").exists(), reason="Run scripts/setup_judge.sh")
 def test_judge_stops_at_six_and_resumes_saved_answer(api, tmp_path, monkeypatch):
     controller, requests, replies = api
-    monkeypatch.setattr(locomo, "BASE_URL", controller.base_url)
+    monkeypatch.setattr(locomo.siliconflow, "BASE_URL", controller.base_url)
     monkeypatch.setenv("SILICONFLOW_API_KEY", "test-only")
     monkeypatch.setattr(runner.time, "sleep", lambda _: None)
     answers = []
@@ -220,7 +222,7 @@ def test_judge_stops_at_six_and_resumes_saved_answer(api, tmp_path, monkeypatch)
 )
 def test_judge_account_errors(api, tmp_path, monkeypatch, status, body, reason):
     controller, requests, replies = api
-    monkeypatch.setattr(locomo, "BASE_URL", controller.base_url)
+    monkeypatch.setattr(locomo.siliconflow, "BASE_URL", controller.base_url)
     monkeypatch.setenv("SILICONFLOW_API_KEY", "local-test")
     replies.append((status, body, None))
     refs = tmp_path / "questions.jsonl"
@@ -228,7 +230,7 @@ def test_judge_account_errors(api, tmp_path, monkeypatch, status, body, reason):
     with locomo.online_judge(refs) as grade:
         with pytest.raises(RuntimeError) as error:
             grade(dict(qa_id="one", predicted_answer="navy"))
-    assert isinstance(error.value, locomo.JudgePaused) == bool(reason)
+    assert isinstance(error.value, locomo.siliconflow.AccountPaused) == bool(reason)
     if reason:
         assert reason in str(error.value)
     assert len(requests) == 1

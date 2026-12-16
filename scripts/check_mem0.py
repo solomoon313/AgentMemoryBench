@@ -5,13 +5,13 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from agentmemorybench.evaluation.locomo import siliconflow_api_key
+from agentmemorybench import siliconflow
 from agentmemorybench.memories.base import MemoryEvent, MemoryQuery, MemoryUsage
 from agentmemorybench.memories.mem0.memory import Mem0
 
 
 def main():
-    os.environ["MEM0_SILICONFLOW_API_KEY"] = siliconflow_api_key("Mem0")
+    os.environ[siliconflow.MEM0_KEY] = siliconflow.api_key("Mem0")
     event = MemoryEvent(
         0,
         "locomo",
