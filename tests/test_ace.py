@@ -1,0 +1,176 @@
+"""Run upstream ACE on scripted provider responses. No network access."""
+
+import json
+from contextlib import closing
+from threading import BoundedSemaphore
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from agentmemorybench import runner, siliconflow
+from agentmemorybench.execution import event as event_module
+from agentmemorybench.memories.ace.memory import ACE, MODEL
+from agentmemorybench.memories.base import MemoryEvent, MemoryQuery, MemoryUsage
+from agentmemorybench.memories.registry import settings_for
+
+
+def test_no_embedding(tmp_path):
+    tokenizer = tmp_path / "tokenizer.json"
+    tokenizer.write_text("{}")
+    config = settings_for("ace", tokenizer, 16384, "local")
+    assert "retrieval" not in config
+    assert config["ace"]["memory_tokens"] == 16384
+    assert config["ace"]["ground_truth"] is False
+
+
+@pytest.fixture
+def adapter(tmp_path, monkeypatch):
+    pytest.importorskip("amb_ace")
+    import openai
+
+    slots = BoundedSemaphore(1)
+    calls = []
+    responses = []
+
+    def create(**kw):
+        assert not slots.acquire(False)
+        assert kw["model"] == MODEL and kw["temperature"] == 0
+        assert kw["response_format"] == {"type": "json_object"}
+        assert kw["extra_body"] == {"enable_thinking": False}
+        calls.append(kw["messages"][0]["content"])
+        data = responses.pop(0)
+        if isinstance(data, Exception):
+            raise data
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(data)))],
+            usage=SimpleNamespace(prompt_tokens=13, completion_tokens=4),
+        )
+
+    monkeypatch.setenv("ACE_SILICONFLOW_API_KEY", "test-memory")
+    monkeypatch.setattr(
+        openai,
+        "OpenAI",
+        lambda **kw: SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create)), close=lambda: None
+        ),
+    )
+    ctx = SimpleNamespace(
+        run=tmp_path, slots=slots, plan=dict(events=[1, 2, 3]), memory_tokens=16384, completed=[]
+    )
+    return ctx, calls, responses
+
+
+REFLECT = dict(key_insight="Test insight", bullet_tags=[])
+ADD = dict(
+    reasoning="Supported",
+    operations=[dict(type="ADD", section="others", content="Remember Orchard")],
+)
+NOOP = dict(reasoning="Nothing new", operations=[])
+
+
+def test_same_pipeline(adapter):
+    ctx, calls, responses = adapter
+    events = [
+        MemoryEvent(0, "locomo", "session", [dict(role="user", content="James likes Orchard")]),
+        MemoryEvent(
+            1,
+            "locomo",
+            "qa",
+            [dict(role="user", content="Which?"), dict(role="assistant", content="Orchard")],
+            1,
+        ),
+        MemoryEvent(
+            2,
+            "os-std",
+            "execution",
+            [dict(role="user", content="inspect"), dict(role="tool", content="permission denied")],
+            0,
+        ),
+    ]
+    with closing(ACE(ctx)) as bank:
+        assert not bank.search(MemoryQuery(0, "locomo", "x"), usage=MemoryUsage())
+        for i, e in enumerate(events):
+            tag = "helpful" if i == 1 else "harmful"
+            responses.extend(
+                [
+                    REFLECT if not i else dict(bullet_tags=[dict(id="misc-00001", tag=tag)]),
+                    NOOP if i else ADD,
+                ]
+            )
+            usage = MemoryUsage()
+            bank.update(e, usage=usage)
+            assert (
+                usage.llm_calls == 2
+                and usage.llm_input_tokens == 26
+                and usage.llm_output_tokens == 8
+            )
+            assert usage.actual_writes == int(i == 0)
+            assert "expert analyst" in calls[-2] and "master curator" in calls[-1]
+            assert "Ground Truth" not in calls[-2]
+        assert "Not provided" in calls[0] and "James likes Orchard" in calls[0]
+        assert "Reward: 1" in calls[2] and "Reward: 0" in calls[4]
+        assert "permission denied" in calls[4]
+        q = MemoryQuery(3, "kg-std", "query")
+        hits = bank.search(q, usage=MemoryUsage())
+        assert "helpful=1 harmful=1" in hits[0].content
+    ctx.completed = events
+    with closing(ACE(ctx)) as bank:
+        assert bank.search(q, usage=MemoryUsage()) == hits
+    assert len(calls) == 6
+
+
+def test_resume_curator(adapter, monkeypatch):
+    from tokenizers import Tokenizer, models
+
+    ctx, calls, responses = adapter
+    path = ctx.run / "tok.json"
+    Tokenizer(models.WordLevel({"unk": 0}, unk_token="unk")).save(str(path))
+    plan = ctx.run / "plan.json"
+    plan.write_text(
+        json.dumps(
+            dict(
+                task="db",
+                history=6,
+                seed=1,
+                events=[
+                    dict(kind="session", session=1, text="Test"),
+                    dict(kind="qa", qa_id="a", question="Where?"),
+                ],
+            )
+        )
+    )
+    root = ctx.run / "stream"
+    opts = dict(memory="ace", tokenizer=path, model="test", resume_dir=root, memory_slots=ctx.slots)
+    answer = Mock(return_value=dict(result="candidate", is_error=False, exit_code=0))
+    monkeypatch.setattr(event_module, "run_claude", answer)
+    responses.extend([REFLECT, ADD, REFLECT, RuntimeError("offline")])
+    with pytest.raises(RuntimeError, match="offline"):
+        runner.run_stream(plan, ctx.run, None, **opts)
+    assert "Orchard" in answer.call_args.kwargs["memory"]
+    responses.append(NOOP)
+    runner.run_stream(plan, ctx.run, None, **opts)
+    assert len(calls) == 5 and answer.call_count == 1
+    cost = json.loads((root / "cost.json").read_text())["total"]
+    assert cost["memory_llm_calls"] == 4 and cost["embedding_calls"] == 0
+    assert cost["memory_llm_tokens"] == 68 and cost["actual_writes"] == 1
+
+
+def test_auth(adapter):
+    import httpx
+    import openai
+
+    ctx, calls, responses = adapter
+    responses.append(
+        openai.AuthenticationError(
+            "bad",
+            response=httpx.Response(401, request=httpx.Request("POST", "https://example.org")),
+            body=None,
+        )
+    )
+    with closing(ACE(ctx)) as bank, pytest.raises(siliconflow.AccountPaused):
+        bank.update(
+            MemoryEvent(0, "locomo", "session", [dict(role="user", content="hello")]),
+            usage=MemoryUsage(),
+        )
+    assert len(calls) == 1 and ctx.slots.acquire(False)

@@ -1,12 +1,13 @@
 """Configuration and state of the fixed-access memory methods."""
 
 import os
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, closing
 from dataclasses import KW_ONLY, dataclass, field
 from hashlib import sha256
 from typing import Callable, Literal
 
 from . import retrieval, runtime
+from .ace import memory as ace
 from .awm import memory as awm
 from .base import SearchMemory, SkillMemory
 from .chunk_rag.memory import CHUNK_TOKENS, ChunkRAG
@@ -18,7 +19,7 @@ from .streamicl.memory import StreamICL
 
 @dataclass(frozen=True)
 class Method:
-    access: Literal["none", "retrieval", "skill"]
+    access: Literal["none", "retrieval", "skill", "playbook"]
     open: Callable[[runtime.StreamContext], AbstractContextManager[SearchMemory | SkillMemory]]
     _: KW_ONLY
     top_k: int | None = None
@@ -29,6 +30,10 @@ class Method:
     chunk_tokens: int | None = None
     options: dict = field(default_factory=dict)
     resume_env: tuple[str, ...] = ()
+
+    @property
+    def uses_budget(self):
+        return self.access in {"retrieval", "playbook"}
 
 
 METHODS = {
@@ -103,6 +108,24 @@ METHODS = {
             locomo_prompt_sha256=sha256(awm.LOCOMO_PROMPT.encode()).hexdigest(),
         ),
     ),
+    "ace": Method(
+        "playbook",
+        lambda ctx: closing(ace.ACE(ctx)),
+        role="ACE",
+        venv=".venv-ace",
+        options=dict(
+            protocol=ace.PROTOCOL,
+            revision=ace.REVISION,
+            model=ace.MODEL,
+            temperature=0,
+            enable_thinking=False,
+            max_tokens=4096,
+            ground_truth=False,
+            update_every=1,
+            write_policy="all",
+            bulletpoint_analyzer=False,
+        ),
+    ),
     "reme": Method(
         "retrieval",
         lambda ctx: ctx.workspace(reme.ReMe),
@@ -129,10 +152,15 @@ def settings_for(memory, tokenizer, memory_tokens, embedding_backend):
         raise ValueError(f"Unknown memory method {memory!r}. Available: {MEMORIES}")
     method = METHODS[memory]
     settings = {memory: method.options.copy()} if method.options else {}
-    if method.access != "retrieval":
+    if not method.uses_budget:
         return settings
     if not tokenizer or memory_tokens < 1:
         raise ValueError("Retrieval requires --tokenizer and positive --memory-tokens")
+    if method.access == "playbook":
+        settings[memory].update(
+            memory_tokens=memory_tokens, tokenizer_sha256=sha256(tokenizer.read_bytes()).hexdigest()
+        )
+        return settings
     if method.local_only and embedding_backend != "local":
         raise ValueError(f"{method.role} requires local BGE-M3")
     if memory == "mem0":

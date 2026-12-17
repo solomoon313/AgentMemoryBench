@@ -567,6 +567,27 @@ examples without flushing short batches at the end. The saved induction
 output in `workflows/` allows embedding retries without repeating a successful
 model call.
 
+### B7 online ACE
+
+Run the [pinned upstream ACE roles](agentmemorybench/memories/ace/SOURCE.md)
+in a dedicated Python 3.13 environment. Setup downloads the GitHub source
+archive. To use a local copy set `AMB_ACE_ZIP` to the same revision's
+GitHub ZIP. The check uses three synthetic events and normally six paid
+Qwen3-14B requests. Supply the ACE key at the hidden prompt or through
+`ACE_SILICONFLOW_API_KEY`. The judge retains its own key.
+
+```bash
+bash scripts/run_ace.sh setup
+bash scripts/run_ace.sh check
+bash scripts/run_ace.sh smoke --jobs 1 --judge-jobs 1 --memory-jobs 1
+```
+
+Session, QA and execution each run Reflector and Curator in order.
+One playbook per stream is injected before QA and execution. No embedding
+or reranker service is needed. The tokenizer enforces the common 16,384
+token cap. Stage runs use B012 plans. B7 results live under
+`online/fixed/b7`. Keep each stream's `playbook/` alongside its checkpoints.
+
 ### B8 ReMe
 
 Use the [pinned ReMe engine](https://github.com/agentscope-ai/ReMe/tree/0f2f673494a5f601462ae470d065e9597e56e9d8).

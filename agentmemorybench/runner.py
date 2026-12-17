@@ -90,7 +90,9 @@ def run_stream(
         if judge
         else nullcontext() as grade,
         method.open(
-            StreamContext(run, completed, encoder, embedding_backend, memory_slots, plan, data)
+            StreamContext(
+                run, completed, encoder, embedding_backend, memory_slots, plan, data, memory_tokens
+            )
         ) as bank,
         (run / "scored.jsonl").open("w", encoding="utf-8") if judge else nullcontext() as scored,
         (run / "events.jsonl").open("w", encoding="utf-8") as log,

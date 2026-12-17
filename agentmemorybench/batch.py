@@ -114,7 +114,7 @@ def run_one(
                 Controller(url),
                 model=model,
                 memory=memory,
-                tokenizer=tokenizer if METHODS[memory].access == "retrieval" else None,
+                tokenizer=tokenizer if METHODS[memory].uses_budget else None,
                 memory_tokens=memory_tokens,
                 embedding_backend=embedding_backend,
                 judge=True,
@@ -261,12 +261,13 @@ def prepare_batch(args, seeds, parser):
         effort="medium",
         judge_model=MODEL,
     )
-    if any(METHODS[m].access == "retrieval" for m in args.memory):
+    if any(METHODS[m].uses_budget for m in args.memory):
         if not args.plan_only and (
             not args.tokenizer or not args.tokenizer.is_file() or args.memory_tokens < 1
         ):
             parser.error("Retrieval requires a local --tokenizer and positive --memory-tokens")
         settings["memory_tokens"] = args.memory_tokens
+    if any(METHODS[m].access == "retrieval" for m in args.memory):
         settings["embedding_backend"] = args.embedding_backend
     # Preserve the original batch.json contract for existing DSW runs.
     for name in args.memory:

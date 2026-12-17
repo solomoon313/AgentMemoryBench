@@ -20,6 +20,7 @@ class StreamContext:
     slots: object
     plan: dict
     data: Path
+    memory_tokens: int
 
     def conversation(self):
         with (self.data / "conversations.jsonl").open(encoding="utf8") as file:

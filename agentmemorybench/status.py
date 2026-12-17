@@ -306,8 +306,13 @@ class Monitor:
                 "",
                 "Judge Qwen/Qwen3-14B"
                 + (
-                    f" · BGE-M3 ({args.embedding_backend}) · memory cap {args.memory_tokens:,} tokens"
+                    f" · BGE-M3 ({args.embedding_backend})"
                     if any(m.access == "retrieval" for m in specs)
+                    else ""
+                )
+                + (
+                    f" · memory cap {args.memory_tokens:,} tokens"
+                    if any(m.uses_budget for m in specs)
                     else ""
                 ),
                 "",
