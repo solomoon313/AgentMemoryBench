@@ -148,8 +148,8 @@ def run_claude(
                 logs = list((root / "config" / "projects").glob("*/*.jsonl"))
                 if len(logs) == 1:
                     shutil.copyfile(logs[0], native_log)
-        if native_log and result.returncode == 0 and not native_log.exists():
-            raise RuntimeError("Expected one native Claude Code session file")
+        # Keep the answer and usage even if the native log was not persisted.
+        # XSkill checks the proxy capture at the resumable update boundary.
         summary = {
             "exit_code": result.returncode,
             "agent_elapsed_s": round(time.monotonic() - started, 6),

@@ -23,6 +23,7 @@ from .execution.retry import StreamPaused
 from .memories.budget import DEFAULT_BUDGET
 from .memories.registry import MEMORIES, METHODS, settings_for
 from .memories.retrieval import ENDPOINTS
+from .protocol import freeze_protocol
 from .runner import run_stream
 from .scenarios.mixed_stream import DOMAINS, assignments, write_plan
 from .status import Monitor, count_event
@@ -393,6 +394,7 @@ def main():
     if pending:
         try:
             freeze_methods(root, jobs, args)
+            freeze_protocol(root, args)
         except ValueError as exc:
             parser.error(str(exc))
     args.seeds = seeds

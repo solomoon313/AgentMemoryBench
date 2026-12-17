@@ -22,6 +22,8 @@ each workflow in at least two distinct queries in the current batch, with
 at least two shared steps. It requests a Markdown heading, a one-line
 description and one observed tool call per line with task-specific values
 replaced by placeholders. Tool outputs provide context for those actions.
+The parser filters copied example descriptions by case-insensitive line
+equality. Other workflows may use the word “delta” in their descriptions.
 
 The two-query requirement is a prompt instruction. The parser does not
 verify semantic overlap. Recorded source positions identify the whole

@@ -211,7 +211,14 @@ class Event:
             written=bool(update.actual_writes) if update.actual_writes is not None else None,
             elapsed_s=round(time.monotonic() - self.started, 6),
         )
-        self.record["cost"] = event_cost(self.record, self.cli, self.search, update, self.grading)
+        self.record["cost"] = event_cost(
+            self.record,
+            self.cli,
+            self.search,
+            update,
+            self.grading,
+            self.run / self.record["trace"] if "trace" in self.record else None,
+        )
         if self.checkpoints:
             item = dict(
                 record=self.record, score=self.score, wall_s=time.monotonic() - stream_started

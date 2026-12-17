@@ -41,7 +41,16 @@ FIELDS = (
 )
 
 
-def add_counts(stats, costs, qa, execution, correct, successes):
+def add_counts(stats, costs, qa, execution, correct, successes, coverage=None):
+    if qa or execution:
+        if costs.get("agent_tokens") is not None:
+            stats["covered"] += qa + execution
+            stats["known_tokens"] += costs["agent_tokens"]
+        elif coverage and coverage.get("agent_tokens_covered"):
+            stats["covered"] += coverage["agent_tokens_covered"]
+            stats["known_tokens"] += coverage["known_agent_tokens"]
+        elif coverage and "agent_tokens_covered" not in coverage:
+            stats["legacy_coverage_unknown"] = 1
     stats.update(qa=qa, execution=execution, correct=correct, successes=successes)
     costs = memory_metrics(costs)
     for key in FIELDS:
@@ -107,7 +116,7 @@ def pooled_metrics(groups):
         "",
         "### Pooled targets",
         "",
-        "| Memory | QA | Execution | CSR | Agent tokens | Memory LLM | Embedding | Rerank | Judge calls | Steps/exec | Seconds/target |",
+        "| Memory | QA | Execution | CSR | Known agent tokens (targets covered) | Memory LLM | Embedding | Rerank | Judge calls | Steps/exec | Seconds/target |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     memory = [
@@ -120,6 +129,11 @@ def pooled_metrics(groups):
     for m, s in groups.items():
         n = s["qa"] + s["execution"]
 
+        tokens = "—"
+        if n and not s["legacy_coverage_unknown"]:
+            subtotal = f"{s['known_tokens']:,}" if s["covered"] else "—"
+            tokens = f"{subtotal} ({s['covered']}/{n})"
+
         def metric(key, divisor=None, scale=1):
             if s["unknown_" + key] or not (n or s["update_calls"]):
                 return "—"
@@ -128,7 +142,7 @@ def pooled_metrics(groups):
             return f"{s[key] * scale / divisor:.2f}" if divisor else "—"
 
         lines.append(
-            f"| {m} | {s['correct']}/{s['qa']} | {s['successes']}/{s['execution']} | {ratio(s['correct'] + s['successes'], n)} | {metric('agent_tokens')} | {metric('memory_llm_tokens')} | {metric('embedding_tokens')} | {metric('rerank_tokens')} | {metric('judge_calls')} | {metric('action_count', s['execution'])} | {metric('elapsed_s', n)} |"
+            f"| {m} | {s['correct']}/{s['qa']} | {s['successes']}/{s['execution']} | {ratio(s['correct'] + s['successes'], n)} | {tokens} | {metric('memory_llm_tokens')} | {metric('embedding_tokens')} | {metric('rerank_tokens')} | {metric('judge_calls')} | {metric('action_count', s['execution'])} | {metric('elapsed_s', n)} |"
         )
         searches = s["search_calls"]
         updates = s["update_calls"]
@@ -145,6 +159,7 @@ def pooled_metrics(groups):
 class Monitor:
     def __init__(self, root: Path, jobs, args):
         self.path = root / "status.md"
+        self.has_protocol = (root / "protocol.json").exists()
         self.args = args
         self.jobs = jobs
         self.stats = {name: Counter() for name in jobs}
@@ -193,6 +208,7 @@ class Monitor:
                     kinds.get("execution", {}).get("count", 0),
                     report["qa_correct"],
                     report["execution_successes"],
+                    coverage=report,
                 )
             elif (directory / "events.jsonl").exists():
                 # Provisional until the worker restores the authoritative done checkpoints.
@@ -316,6 +332,11 @@ class Monitor:
                     else ""
                 ),
                 "",
+                *(
+                    ["Agent and Docker configuration in `protocol.json`", ""]
+                    if self.has_protocol
+                    else []
+                ),
                 "## Preliminary results",
                 "",
                 "Each cell averages seeds within history, then histories equally. ∗ marks incomplete cells. Compare matched runs after completion.",

@@ -492,7 +492,8 @@ def test_invalid_cli_json_retries_before_grading(monkeypatch, tmp_path):
     assert json.loads((run / "predictions.jsonl").read_text())["predicted_answer"] == "ok"
 
 
-def test_native_skills(tmp_path, monkeypatch):
+@pytest.mark.parametrize("persist", [True, False])
+def test_native_skills(tmp_path, monkeypatch, persist):
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://localhost")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     skills = tmp_path / "skills"
@@ -509,7 +510,8 @@ def test_native_skills(tmp_path, monkeypatch):
         assert "--no-session-persistence" not in command
         projects = Path(kwargs["env"]["CLAUDE_CONFIG_DIR"]) / "projects" / "test"
         projects.mkdir(parents=True)
-        (projects / "test.jsonl").write_text("session")
+        if persist:
+            (projects / "test.jsonl").write_text("session")
         assert "--max-turns" not in command
         config = Path(command[command.index("--mcp-config") + 1])
         assert json.loads(config.read_text())["mcpServers"] == {}
@@ -536,5 +538,6 @@ def test_native_skills(tmp_path, monkeypatch):
     )
     assert trace["initial"]["messages"][1]["content"] == "question"
     assert trace["capture"] == "cli-only"
-    assert (tmp_path / "native.jsonl").read_text() == "session"
+    assert (tmp_path / "native.jsonl").exists() == persist
+    assert cli_log["result"] == "done"
     assert sorted(cli_log["skills"]) == ["unused", "used"]

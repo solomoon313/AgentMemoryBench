@@ -138,6 +138,10 @@ def test_locomo_mixed_buffer_resume(service, tmp_path, monkeypatch):
 
 
 def test_input_errors():
+    from agentmemorybench.memories.awm.memory import ONE_SHOT
+
+    valid = "## compare\nCompute the delta between two counts\nquery\nsubtract"
+    assert parse_workflows(ONE_SHOT + "\n" + valid) == [valid]
     assert parse_workflows("NONE") == []
     for text in ["", "not a workflow", "## one\nDescription\nstep 1"]:
         with pytest.raises(RuntimeError):

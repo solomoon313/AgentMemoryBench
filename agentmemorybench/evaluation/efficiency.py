@@ -13,12 +13,64 @@ def _total(values):
     return None if None in values else sum(values)
 
 
+TOKEN_FIELDS = dict(
+    input_tokens="inputTokens",
+    output_tokens="outputTokens",
+    cache_read_input_tokens="cacheReadInputTokens",
+    cache_creation_input_tokens="cacheCreationInputTokens",
+)
+
+
+def agent_usage(cli, trace_path=None):
+    """Select one complete source. Never sum CLI totals with the corresponding requests."""
+    trace = None
+    if not cli and trace_path and trace_path.is_file():
+        trace = json.loads(trace_path.read_bytes())
+        cli = trace.get("cli") or {}
+    usage = cli.get("usage") or {}
+    counts = {k: usage.get(k) for k in TOKEN_FIELDS}
+    if None not in counts.values():
+        return counts, "cli"
+    models = cli.get("modelUsage")
+    if models:
+        totals = {k: _total(m.get(alt) for m in models.values()) for k, alt in TOKEN_FIELDS.items()}
+        if None not in totals.values():
+            return totals, "modelUsage"
+    if trace is not None or (trace_path and trace_path.is_file()):
+        if trace is None:
+            trace = json.loads(trace_path.read_bytes())
+        turns = trace.get("turns")
+        if (
+            trace.get("capture") == "messages-v1"
+            and turns
+            and all(
+                t.get("http_status") == 200 and not t.get("capture_error") and t.get("usage")
+                for t in turns
+            )
+        ):
+            totals = {k: _total(t["usage"].get(k) for t in turns) for k in TOKEN_FIELDS}
+            if None not in totals.values():
+                return totals, "proxy"
+    return counts, "incomplete"
+
+
+def token_coverage(records):
+    tokens = [r["cost"].get("agent_tokens") for r in records if r["kind"] in ("qa", "execution")]
+    known = [x for x in tokens if x is not None]
+    return dict(
+        known_agent_tokens=sum(known) if known else None,
+        agent_tokens_covered=len(known),
+        agent_token_coverage=len(known) / len(tokens) if tokens else None,
+    )
+
+
 def event_cost(
     record: dict,
     cli: dict | None,
     search: MemoryUsage,
     update: MemoryUsage,
     judge: dict,
+    trace_path: Path | None = None,
 ) -> dict:
     """Normalize one event. Sessions consume memory resources but run no agent."""
     cost = {
@@ -39,22 +91,13 @@ def event_cost(
         "judge_elapsed_s": record.get("judge_elapsed_s", 0),
         **judge,
     }
-    # Claude reports the same work in two formats. Use exactly one.
-    usage = cli.get("usage") if cli is not None else None
-    models = cli.get("modelUsage") if cli is not None else None
-    fields = {
-        "input_tokens": "inputTokens",
-        "output_tokens": "outputTokens",
-        "cache_read_input_tokens": "cacheReadInputTokens",
-        "cache_creation_input_tokens": "cacheCreationInputTokens",
-    }
-    for key, alt in fields.items():
-        if usage or not models:
-            value = (usage or {}).get(key)
-        else:
-            value = _total(m.get(alt) for m in models.values())
-        cost[f"agent_{key}"] = value if cli is not None else 0
-    cost["agent_tokens"] = _total(cost[f"agent_{key}"] for key in fields)
+    if cli is None and record.get("kind") not in ("qa", "execution"):
+        counts = dict.fromkeys(TOKEN_FIELDS, 0)
+    else:
+        counts, source = agent_usage(cli or {}, trace_path)
+        record["agent_usage_source"] = source
+    cost.update({f"agent_{k}": v for k, v in counts.items()})
+    cost["agent_tokens"] = _total(counts.values())
 
     for phase, counters in (("search", search), ("update", update)):
         for key, value in asdict(counters).items():
@@ -119,6 +162,7 @@ def summarize(records: list[dict]) -> dict:
     totals = group(records)["total"] if records else {}
     targets = sum(r["kind"] != "session" for r in records)
     return {
+        **token_coverage(records),
         "events": len(records),
         "targets": targets,
         "truncation_rate": totals.get("truncated_searches", 0) / totals["search_calls"]

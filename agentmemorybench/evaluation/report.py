@@ -24,6 +24,9 @@ def report(root: Path, streams: list[str]):
         "successes",
         "success_rate",
         *metrics,
+        "known_agent_tokens",
+        "agent_tokens_covered",
+        "agent_token_coverage",
         "truncation_rate",
         "writes",
         "actions",
@@ -50,6 +53,14 @@ def report(root: Path, streams: list[str]):
                 successes=cost["execution_successes"],
                 success_rate=cost["execution_successes"] / execution,
                 **{k: total.get(k) for k in metrics},
+                known_agent_tokens=cost.get("known_agent_tokens", total.get("agent_tokens")),
+                agent_tokens_covered=cost.get(
+                    "agent_tokens_covered",
+                    qa + execution if total.get("agent_tokens") is not None else None,
+                ),
+                agent_token_coverage=cost.get(
+                    "agent_token_coverage", 1 if total.get("agent_tokens") is not None else None
+                ),
                 truncation_rate=cost.get("truncation_rate", 0),
                 writes=total["actual_writes"],
                 actions=total["action_count"],

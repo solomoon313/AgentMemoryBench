@@ -91,3 +91,22 @@ def test_live_memory_latency_uses_hook_counts():
     status.add_counts(counts, costs, 1, 1, 1, 0)
     line = status.pooled_metrics({"mem0": counts})[-1]
     assert line.endswith("| 250.00 | 875.00 | 125.00 | 3 | 4 | 2 |")
+
+
+def test_partial_tokens_live_and_restored():
+    from collections import Counter
+
+    live, restored = Counter(), Counter()
+    status.add_counts(live, dict(agent_tokens=1500), 1, 0, 1, 0)
+    status.add_counts(live, dict(agent_tokens=None), 0, 1, 0, 0)
+    status.add_counts(
+        restored,
+        dict(agent_tokens=None),
+        1,
+        1,
+        1,
+        0,
+        coverage=dict(agent_tokens_covered=1, known_agent_tokens=1500),
+    )
+    for counts in (live, restored):
+        assert "1,500 (1/2)" in "\n".join(status.pooled_metrics({"none": counts}))

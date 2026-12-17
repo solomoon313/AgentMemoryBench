@@ -19,6 +19,12 @@ retains the original text. Its `skill_calls` records each invocation and
 body. These are episode-level audit fields, separate from the agent's
 per-atom self-report. They do not establish whether the advice was followed.
 
+If the native log is absent, a graded event may use the original request
+saved with the event and the model-visible Messages capture. This view is
+marked `messages-v1`. It pairs tool responses by ID and accepts a Skill body
+only after the matching successful receipt. Incomplete captures and history
+replacements stop the update. No native file is synthesized on disk.
+
 ## Online learning protocol
 
 Each event runs in a separate process so the upstream registry, tool context

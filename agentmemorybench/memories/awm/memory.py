@@ -25,6 +25,9 @@ INSTRUCTION = (
     .replace("web nagivation tasks", "agent tool-use tasks")
 )
 ONE_SHOT = (UPSTREAM / "one_shot_action.txt").read_text(encoding="utf8")
+EXAMPLE_DESCRIPTIONS = {
+    line.strip().casefold() for line in re.findall(r"(?m)^## .+\n(.+)", ONE_SHOT)
+}
 PROMPT = (
     INSTRUCTION
     + "\n\nExample of the output format and placeholders:\n"
@@ -52,7 +55,7 @@ def parse_workflows(text: str) -> list[str]:
     blocks = []
     for block in re.split(r"(?m)^##[ \t]+", text)[1:]:
         lines = [s.strip() for s in block.splitlines() if s.strip() and s.strip() != "```"]
-        if len(lines) >= 4 and "delta" not in lines[1].lower():
+        if len(lines) >= 4 and lines[1].casefold() not in EXAMPLE_DESCRIPTIONS:
             blocks.append("## " + "\n".join(lines))
     if not blocks:
         raise RuntimeError("AWM expected Markdown workflows or NONE")

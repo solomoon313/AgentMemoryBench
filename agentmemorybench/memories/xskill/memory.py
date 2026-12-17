@@ -13,7 +13,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from ... import siliconflow
 from ..base import MemoryEvent, MemoryUsage
-from .trajectory import convert
+from .trajectory import convert, recover_from_proxy
 
 REVISION = "4cc4bf1f6ab8a132ee4114215588621a4278280c"
 PROTOCOL = "xskill-native-online-v1"
@@ -66,10 +66,18 @@ class XSkill:
             usage.actual_writes = len(info["published"])
             return
         if event.kind == "session":
+            source = "locomo_session"
             raw = json.dumps(dict(type="user", message=dict(content=event.messages[0]["content"])))
-        else:
+        elif event.native_log.is_file():
+            source = "claude_code_session_jsonl"
             raw = event.native_log.read_text(encoding="utf8")
+        else:
+            source = "messages-v1"
+            raw = recover_from_proxy(
+                event.native_log.with_suffix(".json"), event.messages[0]["content"]
+            )
         md, meta = convert(raw, reward=event.feedback)
+        meta["source"] = source
         if not meta.get("query"):
             raise ValueError("XSkill trajectory has no user request")
         trajectories = self.root / "trajectories"

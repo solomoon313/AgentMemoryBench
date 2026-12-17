@@ -196,13 +196,21 @@ consume no judge slots. The default is two. Both limits can change on resume.
 Separate launchers have independent limits. This setting does not cap RPM or TPM.
 
 The default root is `/mnt/data/AgentMemoryBench/outputs/b0-qwen38/<suite>/`.
-Keep `batch.json`, `plans/` and `methods.json` together. The first launch
+Keep `batch.json`, `plans/`, `methods.json` and `protocol.json` together. The first launch
 with scheduled work records the access mode and method settings, including
 the retrieval tokenizer SHA-256, in `methods.json`. Planning alone does not
 require a tokenizer. For a batch created before this file existed, the
 launcher checks the method settings in existing stream manifests, including
 completed streams, before creating the file. If they differ, restore the
 original configuration or use a new output root. Rerun the same command to continue.
+
+The first scheduled launch freezes the Claude Code version, QA turn policy,
+worker-controlled execution budget, built-in Skill access, prompt builder hash
+and running local Compose image tags and IDs in `protocol.json`. Unavailable
+probes are recorded as null. A change in any field stops resume before dispatch.
+If streams predate the file, `previous_runs_unverified` marks those earlier
+launches as unverified. Planning alone does not bind the runtime.
+
 You can change the job count. Choose a fresh `--output` for different seeds,
 data, model settings or a new experiment. Run one launcher per output suite.
 
@@ -585,8 +593,12 @@ via `XSKILL_SILICONFLOW_API_KEY`. Stage runs reuse frozen B012 schedules.
 B6 writes under `online/fixed/b6`. Repeat the original command to resume.
 
 Each stream starts with no skills. Claude Code discovers published skills in
-its isolated workspace. Each QA or execution trace has a neighboring native
-`.jsonl` file. Session events use the dated dialogue directly. The stream's
+its isolated workspace. XSkill prefers the native `.jsonl` beside each trace.
+When it is missing, the update can recover from an intact `messages-v1`
+capture ending in a final assistant response. The trajectory metadata records
+this source. A rewritten history, unmatched tool result or missing Skill body
+pauses the update. Resume reuses the saved answer and grade. Recovery leaves
+the raw files untouched. Session events use the dated dialogue directly. The stream's
 `xskill/` directory stores Markdown, metadata, update reports and alternating
 snapshots. Preserve it alongside the checkpoints. A write counts a published
 skill version. Candidate contributions are recorded in the update reports.
@@ -795,8 +807,14 @@ numerator. Use `by_kind.execution.mean.action_count` for mean execution steps.
   to remove it. `agent_elapsed_s` measures the CLI process including its tool
   calls. Search and update timings measure the memory hooks separately.
 - `agent_tokens` adds regular input, cache reads, cache creation and output
-  from Claude Code's `usage`. Only when that summary is absent do we sum
-  `modelUsage`. `inference_tokens` adds the memory LLM input and output to
+  from a single complete source, in priority order of CLI `usage`, summed
+  `modelUsage`, then captured Messages request usage. Events record
+  `agent_usage_source`. Missing counts keep the full total unknown.
+  `known_agent_tokens` sums fully measured targets. `agent_tokens_covered`
+  and `agent_token_coverage` report their count and fraction across QA and
+  execution. For older batches, run `python -m scripts.audit_tokens PATH_TO_SUITE`
+  to print CSV for completed streams without rewriting checkpoints or scores.
+  `inference_tokens` adds the memory LLM input and output to
   `agent_tokens`. These are token counts without price or cache discounts.
 - Embedding tokens and online judge usage are separate. `judge_calls` counts
   returned completions, including multiple references. Exact matches can
