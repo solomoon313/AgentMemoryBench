@@ -74,6 +74,11 @@ def test_policy_and_retrieval(service, tmp_path, monkeypatch):
         content = args["messages"][0]["content"]
         assert "## enter_flight_locations" in content and content.count("SHOW COLUMNS") == 5
         assert "Query #5:" in content and "os-std" not in content
+        assert content.index("## find_trip") < content.index("Use only the trajectories below")
+        assert content.index("at least two distinct queries") < content.index(
+            "Environment: dbbench-std"
+        )
+        assert "{placeholders}" in content and "return NONE" in content
         assert bank.search(MemoryQuery(5, "locomo", "which?"), usage=MemoryUsage()) == []
         hits = bank.search(MemoryQuery(6, "locomo", "which?"), usage=MemoryUsage())
         assert (

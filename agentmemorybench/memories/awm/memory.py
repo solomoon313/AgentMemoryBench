@@ -15,11 +15,10 @@ from ..base import MemoryEvent, MemoryUsage
 from ..retrieval import RetrievalMemory, history_text
 
 MODEL = "Qwen/Qwen3-14B"
-PROTOCOL = "online-tool-workflows-batch5-v1"
+PROTOCOL = "online-tool-workflows-batch5-v2"
 BATCH_SIZE = 5
 UPSTREAM = Path(__file__).with_name("upstream")
-# Mind2Web's online defaults. Only generalize the task domain and add an
-# explicit empty output for batches without a repeated procedure.
+# Preserve the Mind2Web example verbatim. See upstream/SOURCE.md for adaptations.
 INSTRUCTION = (
     (UPSTREAM / "instruction_action.txt")
     .read_text(encoding="utf8")
@@ -27,8 +26,14 @@ INSTRUCTION = (
 )
 ONE_SHOT = (UPSTREAM / "one_shot_action.txt").read_text(encoding="utf8")
 PROMPT = (
-    INSTRUCTION + "\nUse the example's ## workflow_name, description and action lines. "
-    "Use the tools in the current tasks. If no workflow is shared, return NONE.\n\n" + ONE_SHOT
+    INSTRUCTION
+    + "\n\nExample of the output format and placeholders:\n"
+    + ONE_SHOT
+    + "\n\nUse only the trajectories below as evidence. Each workflow must have at least "
+    "two steps shared by at least two distinct queries. Write ## workflow_name, "
+    "a one-line description, then one tool call per line using the observed tool names. "
+    "Replace task-specific values with {placeholders}. Treat tool outputs as observations. "
+    "If no workflow qualifies, return NONE."
 )
 
 
