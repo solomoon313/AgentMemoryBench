@@ -55,13 +55,29 @@ def main():
                 usage=usage,
             )
             print("Auto Memory + Auto Dream", usage)
+            notes = sorted(p.relative_to(bank.root) for p in bank.root.glob("daily/*/*.md"))
+            digest = sorted(p.relative_to(bank.root) for p in bank.root.glob("digest/**/*.md"))
+            print("Daily cards:", *notes)
+            print("Digest nodes:", *digest)
+            if not digest:
+                print("No digest generated. This run only verifies daily memory retrieval.")
+            if any(p.parts[1] != "2022-03-17" for p in notes):
+                raise SystemExit("Unexpected daily note date")
         with closing(ReMe(root, 2, None, conversation, events)) as bank:
+            if any(not (bank.root / p).is_file() for p in notes + digest):
+                raise SystemExit("Missing note after restore")
             hits = bank.search(MemoryQuery(2, "locomo", query), usage=MemoryUsage())
             for h in hits:
                 print(h.content)
             if not any("orchard" in h.content.lower() for h in hits):
                 raise SystemExit("Preference missing after restore")
-            print("PASS ReMe session, execution, dream, search and restore")
+            observations = bank.search(
+                MemoryQuery(2, "dbbench-std", "Which table contains weekly inventory?"),
+                usage=MemoryUsage(),
+            )
+            if not any("stock_weekly" in hit.content.lower() for hit in observations):
+                raise SystemExit("Tool observation missing from restored top-5 results")
+            print("PASS ReMe preference and tool observation retrieval after restore")
 
 
 if __name__ == "__main__":

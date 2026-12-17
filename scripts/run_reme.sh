@@ -9,8 +9,8 @@ if [[ $mode == setup ]]; then
     uv=${AMB_UV:-/opt/llm-serving/qwen38-cu129/bin/uv}
     [[ -x $uv ]] || uv=uv
     [[ -x $py ]] || "$uv" venv --python 3.13 .venv-reme
-    "$uv" pip install --python "$py" -e '.[claude,reme]' -i https://mirrors.aliyun.com/pypi/simple/ ||
-        "$uv" pip install --python "$py" -e '.[claude,reme]' -i https://pypi.org/simple
+    "$uv" pip install --python "$py" -e '.[reme]' -i https://mirrors.aliyun.com/pypi/simple/ ||
+        "$uv" pip install --python "$py" -e '.[reme]' -i https://pypi.org/simple
     "$uv" pip check --python "$py"
     exit
 fi

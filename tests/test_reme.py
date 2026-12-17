@@ -47,6 +47,8 @@ def test_real_workspace(tmp_path, monkeypatch):
     calls = []
     slots = BoundedSemaphore(1)
     reject = False
+    source = "daily/2022-03-17/greeting.md"
+    target = "digest/personal/greeting.md"
 
     async def request(self, cast_to, options, **kwargs):
         d = options.json_data
@@ -74,7 +76,15 @@ def test_real_workspace(tmp_path, monkeypatch):
         tools = [t["function"]["name"] for t in d.get("tools", [])]
         calls.append(tools)
         message = dict(role="assistant", content='{"units":[]}')
-        if tools == ["daily_write"] and not any(m["role"] == "tool" for m in d["messages"]):
+        initial = not any(m["role"] == "tool" for m in d["messages"])
+        if tools == ["read"]:
+            unit = dict(
+                name="greeting", bucket="personal", summary="James greets people", paths=[source]
+            )
+            message["content"] = json.dumps({"units": [unit]})
+        if "write" in tools:
+            message["content"] = json.dumps(dict(action="CREATE", target_path=target))
+        if initial and (tools == ["daily_write"] or "write" in tools):
             args = dict(
                 date="2022-03-17",
                 session_id="event-0",
@@ -82,6 +92,15 @@ def test_real_workspace(tmp_path, monkeypatch):
                 description="hello",
                 content="James says hello",
             )
+            tool = "daily_write"
+            if "write" in tools:
+                tool = "write"
+                args = dict(
+                    path=target,
+                    name="greeting",
+                    description="salutations",
+                    content=f"James uses casual greetings. [[{source}]]",
+                )
             message = dict(
                 role="assistant",
                 content=None,
@@ -89,7 +108,7 @@ def test_real_workspace(tmp_path, monkeypatch):
                     dict(
                         id="call_1",
                         type="function",
-                        function=dict(name="daily_write", arguments=json.dumps(args)),
+                        function=dict(name=tool, arguments=json.dumps(args)),
                     )
                 ],
             )
@@ -125,14 +144,16 @@ def test_real_workspace(tmp_path, monkeypatch):
     with closing(ReMe(tmp_path, 0, slots, conversation, events)) as bank:
         u = MemoryUsage()
         bank.update(MemoryEvent(0, "locomo", "session", [], None), usage=u)
-        assert u.llm_calls == len(calls) and u.embedding_calls and u.actual_writes == 1
+        assert u.llm_calls == len(calls) and u.embedding_calls and u.actual_writes == 2
         assert ["read"] in calls
         hits = bank.search(query, usage=MemoryUsage())
         assert any("James says hello" in h.content for h in hits)
+        assert any("James uses casual greetings" in h.content for h in hits)
     with ZipFile(tmp_path / "memory/slot-1.zip") as z:
         assert all(b"test-only" not in z.read(n) for n in z.namelist())
     with closing(ReMe(tmp_path, 1, slots, conversation, events)) as bank:
         assert bank.search(query, usage=MemoryUsage()) == hits
+        assert not bank._job("auto_dream", date="2022-03-17")["dream"]["changed_paths"]
         bank.clock.append((1647532021000, []))
         reject = True
         with pytest.raises(siliconflow.AccountPaused):

@@ -4,6 +4,8 @@ SiliconFlow Qwen3-14B for every LLM call, local BGE-M3 for vectors.
 """
 
 import asyncio
+import json
+import os
 import shutil
 import time
 from datetime import datetime, timezone
@@ -17,7 +19,7 @@ from ..everos.memory import timeline
 from ..retrieval import ENDPOINTS, MODEL as EMBEDDING, history_text
 
 MODEL = "Qwen/Qwen3-14B"
-PROTOCOL = "reme-0f2f673-session-dream-v1"
+PROTOCOL = "reme-0f2f673-session-dream-v2"
 TOP_K = 5
 
 
@@ -65,7 +67,15 @@ class ReMe:
             with ZipFile(self.store / f"slot-{completed % 2}.zip") as z:
                 if int(z.read("completed")) != completed:
                     raise ValueError("ReMe snapshot does not match completed events")
-                z.extractall(self.root)
+                # ReMe compares exact mtimes against its dream and search catalogs.
+                mtimes = json.loads(z.read("mtimes.json"))
+                for name in z.namelist():
+                    if name in {"completed", "mtimes.json"}:
+                        continue
+                    path = z.extract(name, self.root)
+                    if name in mtimes:
+                        stamp = mtimes[name]
+                        os.utime(path, ns=(stamp, stamp))
         cfg = resolve_app_config(
             workspace_dir=str(self.root),
             enable_logo=False,
@@ -188,18 +198,27 @@ class ReMe:
             self._job("sync")
             usage.actual_writes = writes
             start = time.monotonic()
-            archive = self.root.parent / "state.zip"
-            with ZipFile(archive, "w", compression=ZIP_DEFLATED, compresslevel=1) as z:
-                z.writestr("completed", str(i + 1))
-                for p in self.root.rglob("*"):
-                    if p.is_file() and p.relative_to(self.root).parts[0] != "mem_session":
-                        z.write(p, p.relative_to(self.root))
-            shutil.copyfile(archive, self.store / f"slot-{(i + 1) % 2}.zip")
+            self._snapshot(i + 1)
             usage.snapshot_elapsed_s = time.monotonic() - start
         except Exception:
             self._shutdown()
             self._open(i)
             raise
+
+    def _snapshot(self, completed):
+        archive = self.root.parent / "state.zip"
+        with ZipFile(archive, "w", compression=ZIP_DEFLATED, compresslevel=1) as z:
+            z.writestr("completed", str(completed))
+            mtimes = {}
+            for p in self.root.rglob("*"):
+                name = p.relative_to(self.root)
+                if not p.is_file() or name.parts[0] == "mem_session":
+                    continue
+                if name.parts[0] in {"daily", "digest"}:
+                    mtimes[name.as_posix()] = p.stat().st_mtime_ns
+                z.write(p, name)
+            z.writestr("mtimes.json", json.dumps(mtimes))
+        shutil.copyfile(archive, self.store / f"slot-{completed % 2}.zip")
 
     def _shutdown(self):
         self.loop.run(self.app.close())

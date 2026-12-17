@@ -564,7 +564,8 @@ model call.
 ### B8 ReMe
 
 Use the [pinned ReMe engine](https://github.com/agentscope-ai/ReMe/tree/0f2f673494a5f601462ae470d065e9597e56e9d8).
-Setup creates a Python 3.13 environment for ReMe and MCP 2. Keep the existing
+Setup installs only the `reme` extra in a Python 3.13 environment with MCP 2.
+The separate `claude` extra pins MCP 1 for the other baselines. Keep the existing
 Claude Code binary and local BGE-M3 service. The check uses live SiliconFlow
 requests with an independent ReMe key (hidden prompt or `REME_SILICONFLOW_API_KEY`).
 
@@ -584,7 +585,8 @@ We synchronously index daily and digest notes before the next event.
 Search uses BM25 and BGE-M3 with native link expansion and a limit of five.
 All memory LLM calls use Qwen3-14B with thinking disabled. Writes count
 changed daily cards and created or updated digest nodes. Two alternating
-workspace snapshots support resumption. Stage runs reuse B012 plans and
+workspace snapshots retain note modification times so Auto Dream can skip
+unchanged sources after resumption. Stage runs reuse B012 plans and
 write to `online/fixed/b8`.
 
 ### Inspect a recalled prompt
