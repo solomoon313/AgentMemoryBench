@@ -36,12 +36,16 @@ def load_completed(run: Path, spec: dict, questions: Path, resumable: bool):
 
 def original_request(trace):
     """Exclude injected history and KG examples from subsequent memory updates."""
+    if "worker" in trace:
+        return dict(role="user",content=trace["worker"]["request"])
     initial = trace["initial"]
     message = initial["messages"][-1]
     return {**message, "content": message["content"][initial.get("request_start", 0) :]}
 
 
 def worker_turns(trace):
+    if "worker" in trace:
+        return trace["worker"]["turns"]
     return [turn for turn in trace["turns"] if turn.get("source") != "skill"]
 
 

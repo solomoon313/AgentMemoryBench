@@ -1,4 +1,4 @@
-"""Reconstruct the user input to Claude Code from a StreamICL or Chunk-RAG trace."""
+"""Show the first user input, or a full captured Messages request by turn number."""
 
 import argparse
 import json
@@ -7,6 +7,8 @@ from pathlib import Path
 
 def reconstruct(path, tokenizer):
     trace = json.loads(path.read_bytes())
+    if trace.get("capture") == "messages-v1":
+        return json.dumps(trace["initial"]["messages"], ensure_ascii=False, indent=2)
     if "request_start" in trace.get("initial", {}):
         return trace["initial"]["messages"][1]["content"]
     if "user_prompt" in trace.get("context", {}):
@@ -55,5 +57,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
     parser.add_argument("--tokenizer", type=Path)
+    parser.add_argument("--turn", type=int, help="Full model request, starting at 1")
     args = parser.parse_args()
-    print(reconstruct(args.trace, args.tokenizer))
+    if args.turn is None:
+        print(reconstruct(args.trace, args.tokenizer))
+    else:
+        from agentmemorybench.agents.recording import model_requests
+
+        requests = model_requests(json.loads(args.trace.read_bytes()))
+        for i, request in enumerate(requests, 1):
+            if i == args.turn:
+                print(json.dumps(request, ensure_ascii=False, indent=2))
+                break
+        else:
+            parser.error("No such model turn")

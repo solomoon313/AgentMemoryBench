@@ -499,7 +499,6 @@ def test_native_skills(tmp_path, monkeypatch):
         (skills / name / "SKILL.md").write_text(
             f"---\ndescription: {name} desc\n---\nsource {name}"
         )
-    loaded = "Base directory for this skill: /tmp/used\n\nExpanded instructions"
 
     def cli(command, *, cwd, input, **kwargs):
         assert "--bare" not in command and "--disable-slash-commands" not in command
@@ -508,27 +507,6 @@ def test_native_skills(tmp_path, monkeypatch):
         assert (cwd / ".claude/skills/used/SKILL.md").exists()
         events = [
             dict(type="system", subtype="init", skills=["used", "unused"]),
-            dict(
-                type="assistant",
-                message=dict(
-                    content=[
-                        dict(type="tool_use", name="Skill", id="one", input=dict(skill="used"))
-                    ]
-                ),
-            ),
-            dict(
-                type="user",
-                message=dict(
-                    content=[
-                        dict(type="tool_result", tool_use_id="one", content="Launching skill: used")
-                    ]
-                ),
-            ),
-            dict(
-                type="user",
-                isSynthetic=True,
-                message=dict(content=[dict(type="text", text=loaded)]),
-            ),
             dict(type="result", subtype="success", result="done", is_error=False),
         ]
         return subprocess.CompletedProcess(command, 0, stdout="\n".join(map(json.dumps, events)))
@@ -546,32 +524,5 @@ def test_native_skills(tmp_path, monkeypatch):
         trace=trace,
     )
     assert trace["initial"]["messages"][1]["content"] == "question"
-    assert sorted(cli_log["skills"]) == sorted(trace["initial"]["skills"]) == ["unused", "used"]
-    (turn,) = trace["turns"]
-    assert turn["source"] == "skill"
-    assert turn["response"]["messages"][-1] == dict(role="user", content=loaded)
-    assert "unused" not in str(turn)
-    assert trace["initial"]["skills"]["used"] == "description: used desc"
-
-
-def test_skill_order_between_worker_steps():
-    from agentmemorybench.agents.claude_code import merge_skill_turns
-    from agentmemorybench.checkpoints import worker_turns
-
-    def step(i):
-        fn = dict(name="lookup", arguments=json.dumps({"id": i}))
-        return dict(action=dict(tool_calls=[dict(function=fn)]))
-
-    turns = [step(1), step(2)]
-    blocks = [
-        (dict(type="tool_use", name="mcp__amb__lookup", input={"id": 1}), False),
-        (dict(type="tool_use", name="Skill", id="s1", input={"skill": "review"}), False),
-        (
-            dict(type="tool_result", tool_use_id="s1", content="permission denied", is_error=True),
-            False,
-        ),
-        (dict(type="tool_use", name="mcp__amb__lookup", input={"id": 2}), False),
-    ]
-    merge_skill_turns(turns, blocks)
-    assert len(turns) == 3 and turns[1]["response"]["is_error"]
-    assert worker_turns({"turns": turns}) == [step(1), step(2)]
+    assert trace["capture"] == "cli-only"
+    assert sorted(cli_log["skills"]) == ["unused", "used"]

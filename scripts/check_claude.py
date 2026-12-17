@@ -100,7 +100,9 @@ def main():
         finally:
             http.shutdown()
     trace = json.loads(path.read_text(encoding="utf-8"))
-    assert trace["reward"] == 1 and len(trace["turns"]) == 2, trace["status"]
+    assert trace["reward"] == 1 and len(trace["worker"]["turns"]) == 2, trace["status"]
+    assert trace["capture"] == "messages-v1" and len(trace["turns"]) == 3
+    assert trace["turns"][-1]["action"]["content"][0]["text"] == "Done."
     assert trace["session_id"] not in controller.list_sessions(), "DB session still active"
     print("PASS Claude Code + MCP + DBBench (scripted gateway)")
 

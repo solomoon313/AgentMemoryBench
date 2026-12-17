@@ -177,13 +177,19 @@ class _Event:
 
             def answer_qa():
                 trace = dict(qa_id=qid, position=self.position)
-                result = run_claude(None, question=question, memory=memory, trace=trace, **config)
                 path = run / "traces" / "qa" / f"{self.position:06d}-{time.time_ns()}.json"
                 path.parent.mkdir(parents=True, exist_ok=True)
-                trace["cli"] = result
-                path.write_text(json.dumps(trace, ensure_ascii=False, indent=2), encoding="utf8")
+                try:
+                    result = run_claude(
+                        None, question=question, memory=memory, trace=trace, **config
+                    )
+                    trace["cli"] = result
+                    check_result(result)
+                finally:
+                    path.write_text(
+                        json.dumps(trace, ensure_ascii=False, indent=2), encoding="utf8"
+                    )
                 self.record["trace"] = path.relative_to(run).as_posix()
-                check_result(result)
                 return result
 
             self.cli = self.stage("QA answer", answer_qa)

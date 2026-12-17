@@ -192,7 +192,10 @@ def test_embedding_outage_resumes_after_grade(tokenizer, tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize("reward", [0, 1])
-def test_resume_terminal_trace_before_memory_update(tokenizer, tmp_path, monkeypatch, reward):
+@pytest.mark.parametrize("captured", [False, True])
+def test_resume_terminal_trace_before_memory_update(
+    tokenizer, tmp_path, monkeypatch, reward, captured
+):
     path, _ = tokenizer
     task = "alfworld-std"
     plan = tmp_path / "manifest.json"
@@ -237,6 +240,13 @@ def test_resume_terminal_trace_before_memory_update(tokenizer, tmp_path, monkeyp
         status="completed",
         reward=reward,
     )
+    if captured:
+        trace["worker"] = dict(request="task", turns=runner.worker_turns(trace))
+        trace["initial"] = dict(
+            messages=[dict(role="user", content=[dict(type="text", text="old memory task")])]
+        )
+        trace["turns"] = [dict(action=dict(role="assistant", content=[]))]
+        trace["capture"] = "messages-v1"
     (root / "traces/alfworld-std-53-100.json").write_text(json.dumps(trace))
     runner.run_stream(plan, tmp_path, None, **settings)
     saved = json.loads((root / "checkpoints/000001.done.json").read_text())

@@ -589,43 +589,46 @@ workspace snapshots retain note modification times so Auto Dream can skip
 unchanged sources after resumption. Stage runs reuse B012 plans and
 write to `online/fixed/b8`.
 
-### Inspect a recalled prompt
+### Inspect model and environment turns
 
-New execution traces stay at `traces/<task>-<index>-<timestamp>.json`.
-QA traces live at `traces/qa/<position>-<timestamp>.json`. Follow the
-`trace` field in each event to find the attempt used for scoring.
-`initial.messages` contains the system prompt and the first user prompt
-passed to Claude Code, including the injected memory and any KG example.
-`initial.request_start` is the character offset of the original task in
-that user message. Only the task goes back into the memory update.
-Keep traces private because they can contain personal history and tool output.
+Follow the `trace` path in an event to `traces/<task>-<index>-<timestamp>.json`
+or `traces/qa/<position>-<timestamp>.json`. Each traced episode has its own
+short-lived loopback relay between Claude Code and the configured Messages
+endpoint. No shared service or extra launch command is required.
 
-For a native skill bank, expose a stream-specific `skills_dir` containing
-skill directories. The runner skips retrieval and copies the directory
-into the isolated execution workspace under `.claude/skills`. Only the
-native Skill tool and the environment MCP tools are enabled. QA keeps
-the one-turn protocol with skills disabled. Ordinary retrieval methods
-retain the original bare CLI mode.
+With `capture: messages-v1`, `initial` is the first Messages API request.
+Inspect `initial.system`, `initial.tools` and `initial.messages` for the actual
+system blocks, tool schemas, reminders, skill descriptions and recalled text.
+The relay excludes HTTP headers, client metadata and message cache markers.
+Treat traces as private because they contain conversations and tool results.
 
-`initial.skills` records workspace skill headers. `cli.skills` lists
-CLI-discovered names, including built-ins. A native Skill invocation appears
-in `turns` with `source: "skill"`. Its response messages contain the tool
-receipt and, when emitted by the CLI, the synthetic user message carrying
-the skill body. Only worker turns count toward environment steps and reward.
+Each `turns` entry records one Messages request, with the returned assistant
+`action`, HTTP status, stop reason and provider usage when available.
+`response.messages` contains the input added before the next request,
+including tool results and any native skill instructions. The last turn has
+no next input. `replace_history` marks a rewritten transcript. The reader
+applies option changes and history replacements automatically.
 
-These are application traces. The CLI may add reminders and rewrite tool
-schemas or observations. For GRPO, capture the rendered model inputs,
-sampled tokens, policy log probabilities and loss masks at rollout time.
-Keep injected context, skill bodies, tool observations and grader data
-out of the policy loss.
+```bash
+python -m scripts.show_prompt "$TRACE" --turn 1
+python -m scripts.show_prompt "$TRACE" --turn 3
+```
 
-Run `python -m scripts.show_prompt /path/to/run/traces/episode.json` from the
-checkout to print the saved user input. Older StreamICL and Chunk-RAG
-traces support reconstruction from checkpoints.
-For those traces the command joins injected
-items in rank order from the original checkpoints. If the first item was
-split, supply `--tokenizer PATH` when the original tokenizer has moved.
-The result excludes the separate system prompt and CLI-added messages.
+For reuse, iterate `agentmemorybench.agents.recording.model_requests(trace)`.
+An HTTP error or `capture_error` marks an incomplete sample. `cli-only`
+means no Messages request was observed. Without `--turn`, the viewer also
+supports earlier CLI prompts and reconstruction from B1/B2 checkpoints.
+
+For executions, `worker.request` and `worker.turns` retain the original task
+and Docker interactions for scoring, resumption and memory updates. These
+can contain grading data. Never include them as model input. Use worker
+steps for environment budgets and model turns for inference accounting.
+For GRPO, collect token IDs, sampled-token masks and policy log probabilities
+at rollout time in the inference backend.
+
+A native skill bank supplies a stream-specific `skills_dir` and skips search.
+The execution workspace exposes those skills under `.claude/skills`. QA
+keeps its one-turn budget with skills disabled. Other methods use bare mode.
 
 ### Freeze a schedule
 
