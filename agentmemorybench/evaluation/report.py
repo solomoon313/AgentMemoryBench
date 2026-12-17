@@ -4,7 +4,7 @@ import csv
 import json
 from pathlib import Path
 
-from .efficiency import memory_metrics
+from .efficiency import memory_metrics, reported_coverage
 
 
 def report(root: Path, streams: list[str]):
@@ -53,14 +53,7 @@ def report(root: Path, streams: list[str]):
                 successes=cost["execution_successes"],
                 success_rate=cost["execution_successes"] / execution,
                 **{k: total.get(k) for k in metrics},
-                known_agent_tokens=cost.get("known_agent_tokens", total.get("agent_tokens")),
-                agent_tokens_covered=cost.get(
-                    "agent_tokens_covered",
-                    qa + execution if total.get("agent_tokens") is not None else None,
-                ),
-                agent_token_coverage=cost.get(
-                    "agent_token_coverage", 1 if total.get("agent_tokens") is not None else None
-                ),
+                **reported_coverage(cost, qa + execution),
                 truncation_rate=cost.get("truncation_rate", 0),
                 writes=total["actual_writes"],
                 actions=total["action_count"],

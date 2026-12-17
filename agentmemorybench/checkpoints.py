@@ -19,7 +19,12 @@ def load_completed(run: Path, spec: dict, questions: Path, resumable: bool):
         if spec["judge"]:
             spec["references_sha256"] = sha256(questions.read_bytes()).hexdigest()
         if saved.exists():
-            if json.loads(saved.read_text(encoding="utf-8")) != spec:
+            previous = json.loads(saved.read_text(encoding="utf-8"))
+            # Compare the frozen content hash, keeping the original path on disk.
+            settings = spec.get("retrieval") or spec.get(spec.get("memory"), {})
+            if settings.get("tokenizer_sha256"):
+                previous["tokenizer"] = spec["tokenizer"]
+            if previous != spec:
                 raise ValueError(f"Different plan or run settings in {run}")
             if (run / "cost.json").exists():
                 print(f"Already complete: {run}", flush=True)

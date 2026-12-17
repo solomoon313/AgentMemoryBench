@@ -265,7 +265,7 @@ def test_resume_terminal_trace_before_memory_update(
         assert "last" in saved["entries"][0]["content"]
 
 
-def test_pair_reuses_b0_without_controller(tmp_path, monkeypatch):
+def test_pair_reuses_b0_without_controller(tmp_path, monkeypatch, capsys):
     source = tmp_path / "b0" / "smoke"
     slug = "db/seed-1/locomo-6"
     plan = source / "plans" / slug
@@ -295,9 +295,39 @@ def test_pair_reuses_b0_without_controller(tmp_path, monkeypatch):
     root = tmp_path / "smoke"
     assert (root / "plans" / slug / "manifest.json").read_text() == "identical plan"
     assert (root / "plans" / slug / "questions.jsonl").read_text() == "same labels"
+    assert json.loads((root / "batch.json").read_text())["plans_from"] == str(source.resolve())
     settings = json.loads((root / "batch.json").read_text())["settings"]
     assert settings["memory"] == ["streamicl", "chunk-rag"]
     assert settings["memory_tokens"] == 16384 and settings["embedding_backend"] == "local"
+    # The first real launch after plan-only must still check the source environment.
+    monkeypatch.setattr(sys, "argv", sys.argv[:-3] + ["--tokenizer", str(plan / "manifest.json")])
+    (source / "protocol.json").write_text('{"qa_max_turns":1}')
+    with pytest.raises(SystemExit) as error:
+        batch.main()
+    assert error.value.code == 2 and not (root / "protocol.json").exists()
+    assert "Source protocol mismatch" in capsys.readouterr().err
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "batch",
+            "smoke",
+            "--output",
+            str(tmp_path / "other"),
+            "--plans-from",
+            str(source),
+            "--plan-only",
+        ],
+    )
+    (source / "batch.json").write_text(
+        json.dumps(
+            dict(settings=dict(suite="smoke", seeds=[1], judge_model="different"), streams=[slug])
+        )
+    )
+    with pytest.raises(SystemExit) as error:
+        batch.main()
+    assert error.value.code == 2 and not (tmp_path / "other/smoke/batch.json").exists()
+    assert "Source batch differs in judge_model" in capsys.readouterr().err
 
 
 def test_legacy_cli_parse_error_retains_alfworld_limit_and_failed_chunks(

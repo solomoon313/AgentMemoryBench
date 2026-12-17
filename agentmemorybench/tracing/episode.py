@@ -27,10 +27,19 @@ def terminal_trace(run: Path, event: dict, model: str):
     for candidate in (run / "traces").glob(f"{task}-{event['index']}-*.json"):
         previous = json.loads(candidate.read_text(encoding="utf-8"))
         turns = worker_turns(previous)
-        if not turns:
-            continue
-        last = turns[-1].get("response", {})
-        if not last.get("finish") or last["status"] not in GRADED_STATUSES:
+        last = turns[-1].get("response", {}) if turns else {}
+        if previous.get("status") == "agent stopped early":
+            # A successful CLI text exit is a scored failure, even with zero actions.
+            cli = previous.get("cli") or {}
+            if (
+                "error" in previous
+                or cli.get("exit_code") != 0
+                or cli.get("is_error") is not False
+                or any(t.get("response", {}).get("finish") is not False for t in turns)
+            ):
+                raise ValueError(f"Inconsistent early exit: {candidate}")
+            last = dict(status="agent stopped early", reward=0)
+        elif not last.get("finish") or last["status"] not in GRADED_STATUSES:
             continue
         if "error" in previous:
             # Older CLI parsers could fail after the Worker had already graded the

@@ -13,7 +13,7 @@ from pathlib import Path
 from statistics import mean
 from urllib.request import urlopen
 
-from .evaluation.efficiency import memory_metrics
+from .evaluation.efficiency import memory_metrics, reported_coverage, token_coverage
 from .memories.registry import METHODS
 
 INTERVAL = 30
@@ -43,14 +43,13 @@ FIELDS = (
 
 def add_counts(stats, costs, qa, execution, correct, successes, coverage=None):
     if qa or execution:
-        if costs.get("agent_tokens") is not None:
-            stats["covered"] += qa + execution
-            stats["known_tokens"] += costs["agent_tokens"]
-        elif coverage and coverage.get("agent_tokens_covered"):
+        if coverage is None:
+            coverage = token_coverage([costs.get("agent_tokens")])
+        if coverage["agent_tokens_covered"] is None:
+            stats["legacy_coverage_unknown"] = 1
+        elif coverage["agent_tokens_covered"]:
             stats["covered"] += coverage["agent_tokens_covered"]
             stats["known_tokens"] += coverage["known_agent_tokens"]
-        elif coverage and "agent_tokens_covered" not in coverage:
-            stats["legacy_coverage_unknown"] = 1
     stats.update(qa=qa, execution=execution, correct=correct, successes=successes)
     costs = memory_metrics(costs)
     for key in FIELDS:
@@ -201,14 +200,16 @@ class Monitor:
                 self.finished.add(name)
                 report = json.loads(cost.read_text(encoding="utf-8"))
                 kinds = report["by_kind"]
+                qa = kinds.get("qa", {}).get("count", 0)
+                execution = kinds.get("execution", {}).get("count", 0)
                 add_counts(
                     self.stats[name],
                     report["total"],
-                    kinds.get("qa", {}).get("count", 0),
-                    kinds.get("execution", {}).get("count", 0),
+                    qa,
+                    execution,
                     report["qa_correct"],
                     report["execution_successes"],
-                    coverage=report,
+                    coverage=reported_coverage(report, qa + execution),
                 )
             elif (directory / "events.jsonl").exists():
                 # Provisional until the worker restores the authoritative done checkpoints.

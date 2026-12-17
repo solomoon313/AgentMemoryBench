@@ -27,7 +27,7 @@ def probe(program, *args):
         return None
 
 
-def freeze_protocol(root: Path, args):
+def freeze_protocol(root: Path, args, plans_from: Path | None = None):
     """Measure only this launch. Do not infer previous launches from today's machine."""
     path = root / "protocol.json"
     images = None
@@ -71,5 +71,26 @@ def freeze_protocol(root: Path, args):
                 f"Protocol mismatch in {path}: {', '.join(changed)}. Restore the original runtime or choose a new --output."
             )
         return
+    if plans_from is not None:
+        reference = plans_from / "protocol.json"
+        if not (plans_from / "batch.json").is_file():
+            raise ValueError(f"Source batch unavailable at {plans_from}")
+        source = json.loads(reference.read_bytes()) if reference.is_file() else {}
+        # Built-in tools belong to each method. A null turn limit means unlimited.
+        unverified = []
+        for key, value in current.items():
+            if key == "builtin_tools":
+                continue
+            if key not in source or (key != "qa_max_turns" and source[key] is None):
+                unverified.append(key)
+            elif source[key] != value:
+                raise ValueError(f"Source protocol mismatch in {reference}: {key}")
+        if source.get("previous_runs_unverified"):
+            unverified.append("previous_runs")
+        if unverified:
+            print(
+                f"Source protocol unverified at {plans_from}: {', '.join(unverified)}", flush=True
+            )
+        current["source_unverified"] = unverified
     current["previous_runs_unverified"] = (root / "runs").exists()
     path.write_text(json.dumps(current, indent=2, sort_keys=True), encoding="utf8")

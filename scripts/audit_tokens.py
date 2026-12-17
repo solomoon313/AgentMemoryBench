@@ -22,7 +22,7 @@ def audit_stream(run):
                 counts, source = agent_usage(row.get("cli") or {}, path)
                 if source != "incomplete":
                     tokens = sum(counts.values())
-            targets.append(dict(kind=row["kind"], cost=dict(agent_tokens=tokens)))
+            targets.append(tokens)
     return dict(targets=len(targets), **token_coverage(targets))
 
 

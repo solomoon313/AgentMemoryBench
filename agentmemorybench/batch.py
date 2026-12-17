@@ -281,11 +281,18 @@ def prepare_batch(args, seeds, parser):
         if batch["settings"] != settings:
             parser.error(f"Different batch settings in {root}. Choose a new --output.")
         streams = batch["streams"]
+        if "plans_from" in batch:
+            args.plans_from = Path(batch["plans_from"])
     else:
+        batch = dict(settings=settings)
         if args.plans_from:
             source = json.loads((args.plans_from / "batch.json").read_text(encoding="utf-8"))
             if any(source["settings"][k] != settings[k] for k in ("suite", "seeds")):
                 parser.error("Source plans must have the same suite and seeds")
+            for key in ("model", "effort", "judge_model", "memory_tokens"):
+                if key in settings and source["settings"].get(key, settings[key]) != settings[key]:
+                    parser.error(f"Source batch differs in {key}")
+            batch["plans_from"] = str(args.plans_from.resolve())
             streams = source["streams"]
             for slug in streams:
                 dest = root / "plans" / slug
@@ -294,9 +301,7 @@ def prepare_batch(args, seeds, parser):
                     shutil.copyfile(args.plans_from / "plans" / slug / name, dest / name)
         else:
             streams = freeze(root, args.suite, seeds, Controller(args.url), args.data)
-        index.write_text(
-            json.dumps(dict(settings=settings, streams=streams), indent=2), encoding="utf-8"
-        )
+        index.write_text(json.dumps(dict(batch, streams=streams), indent=2), encoding="utf-8")
     jobs = {
         slug if method == "none" else f"{method}/{slug}": (slug, method)
         for slug in streams
@@ -394,7 +399,7 @@ def main():
     if pending:
         try:
             freeze_methods(root, jobs, args)
-            freeze_protocol(root, args)
+            freeze_protocol(root, args, args.plans_from)
         except ValueError as exc:
             parser.error(str(exc))
     args.seeds = seeds

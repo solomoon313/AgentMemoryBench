@@ -54,13 +54,23 @@ def agent_usage(cli, trace_path=None):
     return counts, "incomplete"
 
 
-def token_coverage(records):
-    tokens = [r["cost"].get("agent_tokens") for r in records if r["kind"] in ("qa", "execution")]
+def token_coverage(tokens):
     known = [x for x in tokens if x is not None]
     return dict(
         known_agent_tokens=sum(known) if known else None,
         agent_tokens_covered=len(known),
         agent_token_coverage=len(known) / len(tokens) if tokens else None,
+    )
+
+
+def reported_coverage(report, targets):
+    """Old cost reports lack partial counts. Never infer zero coverage from a missing total."""
+    total = report["total"].get("agent_tokens")
+    covered = report.get("agent_tokens_covered", targets if total is not None else None)
+    return dict(
+        known_agent_tokens=report.get("known_agent_tokens", total),
+        agent_tokens_covered=covered,
+        agent_token_coverage=covered / targets if covered is not None and targets else None,
     )
 
 
@@ -160,9 +170,10 @@ def summarize(records: list[dict]) -> dict:
         }
 
     totals = group(records)["total"] if records else {}
-    targets = sum(r["kind"] != "session" for r in records)
+    tokens = [r["cost"].get("agent_tokens") for r in records if r["kind"] in ("qa", "execution")]
+    targets = len(tokens)
     return {
-        **token_coverage(records),
+        **token_coverage(tokens),
         "events": len(records),
         "targets": targets,
         "truncation_rate": totals.get("truncated_searches", 0) / totals["search_calls"]

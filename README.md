@@ -203,6 +203,10 @@ require a tokenizer. For a batch created before this file existed, the
 launcher checks the method settings in existing stream manifests, including
 completed streams, before creating the file. If they differ, restore the
 original configuration or use a new output root. Rerun the same command to continue.
+If the agent tokenizer moves, pass its new path with `--tokenizer`. Runs
+with a frozen tokenizer SHA-256 accept identical content at a new location
+and keep the original manifest intact. Older runs without a hash retain
+the path check.
 
 The first scheduled launch freezes the Claude Code version, QA turn policy,
 worker-controlled execution budget, built-in Skill access, prompt builder hash
@@ -210,6 +214,15 @@ and running local Compose image tags and IDs in `protocol.json`. Unavailable
 probes are recorded as null. A change in any field stops resume before dispatch.
 If streams predate the file, `previous_runs_unverified` marks those earlier
 launches as unverified. Planning alone does not bind the runtime.
+
+For new matched batches, `--plans-from` records the source directory in
+`batch.json`. Copying plans checks the suite, seeds and shared settings
+(model, effort, judge model and memory budget where present). Keep the
+source available through the first scheduled launch, even after `--plan-only`.
+That launch checks the source Claude version, turn policy, execution budget,
+prompt hash and Docker images before dispatch. Skill access remains specific
+to each method. Missing source evidence appears in `source_unverified` in
+`protocol.json`. Subsequent launches use the local frozen protocol.
 
 You can change the job count. Choose a fresh `--output` for different seeds,
 data, model settings or a new experiment. Run one launcher per output suite.
@@ -269,7 +282,9 @@ vectors, positions and chunk IDs from each `*.done.json`. A saved
 `*.answer.json` resumes at grading. A scored retrieval event with
 `*.ready.json` resumes at memory update. If the first unfinished event already
 has one matching, successfully returned terminal worker trace, resume reuses
-its reward and CLI usage. It reconstructs retrieval metadata from the prior
+its reward and CLI usage. A clean CLI exit recorded as `agent stopped early`
+also retains its zero reward, including when no tools were called. Conflicting
+terminal records stop recovery. For older traces it reconstructs retrieval metadata from the prior
 index, marks `restored_terminal_trace`, and leaves original search latency
 unknown. Unanswered calls stay in the trace and count as attempts. Their
 one-based positions appear in `missing_response_steps` and they are excluded
