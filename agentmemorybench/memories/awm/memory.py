@@ -1,6 +1,6 @@
 """Online Agent Workflow Memory adapted to AgentRL tool trajectories.
 
-Qwen3-14B induces reusable routines from full successes. BGE-M3 embeds the
+Qwen3-14B induces routines from sessions and full successes. BGE-M3 embeds the
 title and description. The top 8 matches supply full workflows.
 """
 
@@ -15,7 +15,7 @@ from ..base import MemoryEvent, MemoryUsage
 from ..retrieval import RetrievalMemory, history_text
 
 MODEL = "Qwen/Qwen3-14B"
-PROTOCOL = "online-tool-workflows-batch5-v2"
+PROTOCOL = "online-workflows-batch5-v3"
 BATCH_SIZE = 5
 UPSTREAM = Path(__file__).with_name("upstream")
 # Preserve the Mind2Web example verbatim. See upstream/SOURCE.md for adaptations.
@@ -34,6 +34,15 @@ PROMPT = (
     "a one-line description, then one tool call per line using the observed tool names. "
     "Replace task-specific values with {placeholders}. Treat tool outputs as observations. "
     "If no workflow qualifies, return NONE."
+)
+
+
+LOCOMO_PROMPT = (
+    "Extract reusable conversation or question-answering workflows from the events below. "
+    "Each workflow must have at least two steps supported by at least two distinct events. "
+    "Write ## workflow_name, a one-line description, then one natural-language step per line. "
+    "Use {placeholders} for specific people, dates and values. Do not invent tool calls, "
+    "copy answers or list personal facts. If no workflow qualifies, return NONE."
 )
 
 
@@ -75,7 +84,7 @@ class AWM(RetrievalMemory):
 
     def checkpoint(self, event, usage):
         item = super().checkpoint(event, usage)
-        if event.kind == "execution" and event.feedback == 1:
+        if event.kind == "session" or event.feedback == 1:
             pending = self.pending[event.task]
             item["awm_candidate"] = pending[-1] if pending else None
         return item
@@ -83,7 +92,7 @@ class AWM(RetrievalMemory):
     def restore(self, item):
         super().restore(item)
         if "awm_candidate" in item:
-            task = item["record"]["task"]
+            task = item["record"].get("task", "locomo")
             candidate = item.pop("awm_candidate")
             if candidate is None:
                 self.pending[task] = []
@@ -92,13 +101,14 @@ class AWM(RetrievalMemory):
 
     def update(self, event: MemoryEvent, *, usage: MemoryUsage):
         usage.actual_writes = 0
-        if event.kind != "execution" or event.feedback != 1:
+        if event.kind != "session" and event.feedback != 1:
             return
-        trajectory = dict(
-            position=event.position,
-            query=event.messages[0]["content"],
-            actions=history_text(replace(event, messages=event.messages[1:])),
-        )
+        if event.kind == "execution":
+            actions = history_text(replace(event, messages=event.messages[1:]))
+            text = f"{event.messages[0]['content']}\nActions and Environments:\n{actions}"
+        else:
+            text = f"{event.kind}\n{history_text(event)}"
+        trajectory = dict(position=event.position, text=text)
         # Don't advance the buffer until induction and embedding have succeeded.
         batch = [*self.pending.get(event.task, []), trajectory]
         if len(batch) < BATCH_SIZE:
@@ -118,11 +128,11 @@ class AWM(RetrievalMemory):
         else:
             from openai import APIStatusError
 
-            examples = "\n\n".join(
-                f"Query #{i}: {t['query']}\nActions and Environments:\n{t['actions']}"
-                for i, t in enumerate(batch, 1)
+            prompt, label = (
+                (PROMPT, "Query") if event.kind == "execution" else (LOCOMO_PROMPT, "Event")
             )
-            content = f"{PROMPT}\n\nEnvironment: {event.task}\n{examples}\n\n# Summary Workflows"
+            examples = "\n\n".join(f"{label} #{i}: {t['text']}" for i, t in enumerate(batch, 1))
+            content = f"{prompt}\n\nEnvironment: {event.task}\n{examples}\n\n# Summary Workflows"
             with self.slots if self.slots is not None else nullcontext():
                 try:
                     result = self.client.chat.completions.create(

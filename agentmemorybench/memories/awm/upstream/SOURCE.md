@@ -26,3 +26,16 @@ replaced by placeholders. Tool outputs provide context for those actions.
 The two-query requirement is a prompt instruction. The parser does not
 verify semantic overlap. Recorded source positions identify the whole
 batch, not the subset supporting a particular workflow.
+
+## LoCoMo extension in online-workflows-batch5-v3
+
+The five execution buffers retain the v2 tool prompt. A sixth buffer in
+each stream pools all conversation sessions and QA pairs with reward 1.
+One session or one accepted QA counts as one event. Each group of five
+uses a separate AgentMemoryBench prompt, `LOCOMO_PROMPT`, because these
+events have no tool calls. It asks for reusable natural-language procedures
+supported by at least two events, with placeholders and a minimum of two
+steps. It permits NONE and excludes personal fact lists and copied answers.
+The model sees the agent's prediction for QA, never the reference answer.
+This extension omits the flight example and uses the same shared workflow
+index, retrieval budget and checkpoint policy as execution workflows.

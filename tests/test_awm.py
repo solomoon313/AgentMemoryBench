@@ -50,8 +50,7 @@ def test_policy_and_retrieval(service, tmp_path, monkeypatch):
     event = example()
     with closing(AWM(None, "local", tmp_path, slots)) as bank:
         for skipped in (
-            replace(event, kind="session"),
-            replace(event, kind="qa"),
+            replace(event, kind="qa", task="locomo", feedback=0),
             replace(event, feedback=0.5),
             replace(event, feedback=0),
         ):
@@ -88,6 +87,52 @@ def test_policy_and_retrieval(service, tmp_path, monkeypatch):
         )
         assert bank.pending["dbbench-std"] == [] and len(bank.pending["os-std"]) == 1
         assert bank.top_k == 8
+
+
+def test_locomo_mixed_buffer_resume(service, tmp_path, monkeypatch):
+    monkeypatch.setattr(AWM, "embed", lambda self, texts, usage: [[1.0]] * len(texts))
+    service.return_value.choices[
+        0
+    ].message.content = (
+        "## resolve_date\nResolve a relative date\nIdentify the speaker\nCheck the session date"
+    )
+
+    def event(i, kind):
+        messages = [dict(role="user", content=f"dialogue {i}" if kind == "session" else "When?")]
+        if kind == "qa":
+            messages.append(dict(role="assistant", content="Yesterday"))
+        return replace(
+            example(),
+            position=i,
+            kind=kind,
+            task="locomo",
+            messages=messages,
+            feedback=1 if kind == "qa" else None,
+        )
+
+    saved = []
+    with closing(AWM(None, "local", tmp_path)) as bank:
+        for i, kind in enumerate(["session", "qa", "qa", "session"]):
+            e = event(i, kind)
+            usage = MemoryUsage()
+            bank.update(e, usage=usage)
+            saved.append(dict(record=dict(kind=kind), **bank.checkpoint(e, usage)))
+        service.assert_not_called()
+    with closing(AWM(None, "local", tmp_path)) as bank:
+        for item in saved:
+            bank.restore(item)
+        bank.update(replace(example(), position=4), usage=MemoryUsage())
+        service.assert_not_called()
+        e = event(5, "qa")
+        usage = MemoryUsage()
+        bank.update(e, usage=usage)
+        prompt = service.call_args.kwargs["messages"][0]["content"]
+        assert "dialogue 0" in prompt and prompt.count("Yesterday") == 3
+        assert "SHOW COLUMNS" not in prompt and "enter_flight_locations" not in prompt
+        assert bank.checkpoint(e, usage)["awm_candidate"] is None
+        assert not bank.pending["locomo"] and len(bank.pending["dbbench-std"]) == 1
+        (hit,) = bank.search(MemoryQuery(6, "os-std", "date"), usage=MemoryUsage())
+        assert hit.source_positions == (0, 1, 2, 3, 5)
 
 
 def test_input_errors():

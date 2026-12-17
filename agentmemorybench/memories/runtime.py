@@ -36,6 +36,7 @@ def settings_for(memory, tokenizer, memory_tokens, embedding_backend):
             temperature=0,
             enable_thinking=False,
             prompt_sha256=sha256(awm.PROMPT.encode()).hexdigest(),
+            locomo_prompt_sha256=sha256(awm.LOCOMO_PROMPT.encode()).hexdigest(),
         )
     elif memory == "everos":
         if embedding_backend != "local":
@@ -78,7 +79,7 @@ def settings_for(memory, tokenizer, memory_tokens, embedding_backend):
         top_k=top_k,
         write_policy={
             "streamicl": "sessions_and_full_success",
-            "awm": "full_success_execution",
+            "awm": "sessions_and_full_success",
         }.get(memory, "all"),
         truncation_policy="ranked_whole_items",
         memory_tokens=memory_tokens,

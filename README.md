@@ -548,8 +548,10 @@ uses the [Mind2Web online action prompts](agentmemorybench/memories/awm/upstream
 Each stream collects five full-reward execution trajectories per domain
 before asking Qwen3-14B at temperature zero to extract repeated procedures.
 The prompt generalizes web navigation to environment tools, retains the
-flight example and permits NONE. Batches do not overlap. Session and QA
-events pass through update but contribute no tool trajectories.
+flight example and permits NONE. A sixth buffer combines all LoCoMo sessions
+and full-reward QA pairs. Every five such events trigger a separate prompt
+for reusable conversational procedures in natural language. Only the agent's
+answer accompanies the question. Batches do not overlap.
 
 From the next event onward, QA and execution search all workflows in that
 stream across domains. BGE-M3 embeds names and descriptions. The top eight
