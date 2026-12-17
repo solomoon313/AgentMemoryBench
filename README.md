@@ -570,7 +570,16 @@ model call.
 
 ### B6 XSkill input pilot
 
-This standalone experiment compares four learning views of one controlled SQL
+Convert a native Claude Code session locally without a model call. The
+default online view groups skill text with tool output and renders the
+initial question once. Use a separate output directory for each run.
+Omit `--reward` for unscored events.
+
+```bash
+python -m scripts.convert_xskill tests/fixtures/xskill_sql.jsonl --output outputs/xskill-example --reward 1
+```
+
+The separate pilot below compares four learning views of one controlled SQL
 session. It runs the upstream Agno split and clustering agents, not a benchmark
 suite. See [source and protocol](agentmemorybench/memories/xskill/SOURCE.md).
 Use a separate Python 3.13 environment and a SiliconFlow key. Running the

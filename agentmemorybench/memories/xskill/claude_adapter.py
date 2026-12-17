@@ -4,9 +4,10 @@ AMB removes the seven character caps and splits JSONL on LF only.
 """
 
 import json
+import re
 
 
-def _adapt_claude_code_jsonl(content: str, metadata: dict) -> tuple[str, dict]:
+def _adapt_claude_code_jsonl(content: str, metadata: dict, *, online=False) -> tuple[str, dict]:
     """Convert a Claude Code session JSONL (``~/.claude/projects/.../*.jsonl``) to
     markdown + metadata.
 
@@ -181,7 +182,7 @@ def _adapt_claude_code_jsonl(content: str, metadata: dict) -> tuple[str, dict]:
     if git_branch:
         lines.append(f"**git_branch**: {git_branch}")
     lines.append("")
-    if first_user_query:
+    if first_user_query and not online:
         lines.append("## Initial Query")
         lines.append("")
         lines.append(first_user_query)
@@ -209,7 +210,11 @@ def _adapt_claude_code_jsonl(content: str, metadata: dict) -> tuple[str, dict]:
             err_tag = " (error)" if entry.get("is_error") else ""
             lines.append(f"## Tool Output: {entry['tool']}{err_tag}")
             lines.append("```")
-            lines.append(entry["output"])
+            output = entry["output"]
+            if online:
+                # TaskAgent scans headings even inside fences. Keep raw text in metadata.
+                output = re.sub(r"(?m)^## ", "    ## ", output)
+            lines.append(output)
             lines.append("```")
             lines.append("")
 

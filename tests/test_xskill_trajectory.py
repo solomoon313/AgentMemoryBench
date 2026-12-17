@@ -8,6 +8,59 @@ from agentmemorybench.memories.xskill.trajectory import convert
 RAW = (Path(__file__).parent / "fixtures/xskill_sql.jsonl").read_text(encoding="utf8")
 
 
+def test_online_first_query_and_skill():
+    md, meta = convert(RAW, reward=0)
+    assert md.count(meta["query"]) == 1 and "## Initial Query" not in md
+    assert md.count("## User\n") == 1
+    assert "VIOLET-73" in meta["tool_calls"][0]["output"] and "VIOLET-73" in md
+    assert meta["used_skills"] == ["sql-extrema"]
+    assert md.endswith("Reward: 0\n")
+    first = RAW.splitlines()[0]
+    repeated, _ = convert(RAW + "\n" + first)
+    assert repeated.count(meta["query"]) == 2
+
+
+def test_online_skill_receipts():
+    events = [json.loads(line) for line in RAW.splitlines()]
+    for ident, name, error in [("bad", "denied", True), ("other", "unused", False)]:
+        events.append(
+            dict(
+                type="assistant",
+                message=dict(
+                    content=[dict(type="tool_use", name="Skill", id=ident, input=dict(skill=name))]
+                ),
+            )
+        )
+        events.append(
+            dict(
+                type="user",
+                message=dict(
+                    content=[
+                        dict(
+                            type="tool_result", tool_use_id=ident, content="receipt", is_error=error
+                        )
+                    ]
+                ),
+            )
+        )
+    _, meta = convert("\n".join(map(json.dumps, events)))
+    assert meta["used_skills"] == ["sql-extrema"]
+    assert [(c["success"], c["body_seen"]) for c in meta["skill_calls"]] == [
+        (True, True),
+        (False, False),
+        (True, False),
+    ]
+
+
+def test_official_task_agent_user_boundaries():
+    task = pytest.importorskip("xskill.agents.task_agent")
+    raw = RAW.replace("VIOLET-73", r"\n## User example\nVIOLET-73")
+    md, meta = convert(raw)
+    assert "## User example" in meta["tool_calls"][0]["output"]
+    queries = task._extract_user_queries(md.splitlines())
+    assert [text for _, text in queries] == [meta["query"]]
+
+
 def test_short_b_matches_upstream():
     upstream = pytest.importorskip("xskill.ecosystems.claude_code")
     assert convert(RAW, view="B") == upstream._adapt_claude_code_jsonl(RAW, {})
@@ -21,8 +74,11 @@ def test_locomo_session_lengths():
     for history in load_histories().values():
         for session in history.sessions.values():
             raw = json.dumps(dict(type="user", message=dict(content=session)))
-            md, meta = convert(raw, view="B")
-            assert session in md and meta["query"] == session == meta["timeline"][0]["content"]
+            md, meta = convert(raw)
+            assert (
+                md.count(session) == 1
+                and meta["query"] == session == meta["timeline"][0]["content"]
+            )
 
 
 @pytest.mark.parametrize("view", "ABCD")

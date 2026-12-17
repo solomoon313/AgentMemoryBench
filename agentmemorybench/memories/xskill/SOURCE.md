@@ -8,6 +8,17 @@ tool arguments and observations. Only LF separates JSONL records.
 The upstream treatment of thinking blocks, its duplicate Initial Query
 heading and the agents' own context budgets are unchanged.
 
+## Default online view
+
+`convert(raw, reward=...)` keeps each actual user turn once and retains the
+first query in metadata. It associates a Skill body with its tool receipt
+using `sourceToolUseID`. Tool output headings are indented in Markdown so
+TaskAgent cannot mistake embedded examples for user turns. The sidecar
+retains the original text. Its `skill_calls` records each invocation and
+`used_skills` lists distinct names with a successful receipt and observed
+body. These are episode-level audit fields, separate from the agent's
+per-atom self-report. They do not establish whether the advice was followed.
+
 ## Matched experiment
 
 The fixture is a sanitized Claude Code 2.1.143 native session from a scripted
