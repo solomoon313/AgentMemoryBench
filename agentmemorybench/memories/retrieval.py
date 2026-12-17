@@ -34,6 +34,10 @@ class RetrievalMemory:
         self.backend = backend
         self.entries = []
 
+    def close(self):
+        if "api" in self.__dict__:
+            self.api.close()
+
     def units(self, event: MemoryEvent, text: str):
         """Yield (embedding key, payload, optional chunk number)."""
         raise NotImplementedError
@@ -79,7 +83,7 @@ class RetrievalMemory:
         usage.actual_writes = len(units)
 
     def checkpoint(self, event: MemoryEvent, usage: MemoryUsage) -> dict:
-        return {"entries": self.entries[-usage.actual_writes:] if usage.actual_writes else []}
+        return {"entries": self.entries[-usage.actual_writes :] if usage.actual_writes else []}
 
     def restore(self, item: dict) -> None:
         self.entries.extend(item.pop("entries"))

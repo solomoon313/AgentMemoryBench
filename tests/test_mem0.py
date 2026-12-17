@@ -1,11 +1,12 @@
 """Real Mem0 and local Qdrant, no remote model calls."""
 
 import json
-from importlib.util import find_spec
 import threading
+from importlib.util import find_spec
 
 import pytest
 
+from agentmemorybench.execution import event as event_module
 from agentmemorybench.memories.base import MemoryEvent, MemoryQuery, MemoryUsage
 from agentmemorybench.memories.mem0.memory import Mem0
 from agentmemorybench.siliconflow import AccountPaused
@@ -65,8 +66,8 @@ def test_input_probe_isolates_first_writes(services, tmp_path):
     assert [url for url, _ in services["calls"]] == ["/v1/chat/completions"] * 4
     # Match the dated named-turn request.
     from contextlib import closing
-    from agentmemorybench.environments.locomo import load_histories
 
+    from agentmemorybench.environments.locomo import load_histories
     from agentmemorybench.memories.mem0.memory import session_inputs
 
     trial(inputs["B"][0], None, "2022-03-17")
@@ -95,6 +96,7 @@ def test_input_probe_isolates_first_writes(services, tmp_path):
 @pytest.fixture
 def services(monkeypatch):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
     from agentmemorybench.memories.mem0 import memory
 
     monkeypatch.setenv("SILICONFLOW_API_KEY", "judge-test")
@@ -222,7 +224,9 @@ def test_mem0_restore(tmp_path, services):
 def test_runner_resumes_mem0_write_without_regrading(tmp_path, services, monkeypatch):
     from contextlib import nullcontext
     from unittest.mock import MagicMock
+
     from tokenizers import Tokenizer, models
+
     from agentmemorybench import runner
 
     path = tmp_path / "tokenizer.json"
@@ -263,7 +267,7 @@ def test_runner_resumes_mem0_write_without_regrading(tmp_path, services, monkeyp
         return dict(llm_score=0, answer="secret-reference")
 
     monkeypatch.setattr(runner, "online_judge", lambda _, **kwargs: nullcontext(grade))
-    monkeypatch.setattr(runner, "run_claude", answer)
+    monkeypatch.setattr(event_module, "run_claude", answer)
     pause = threading.Event()
     judge_slots, memory_slots = MagicMock(), MagicMock()
     run = tmp_path / "run"

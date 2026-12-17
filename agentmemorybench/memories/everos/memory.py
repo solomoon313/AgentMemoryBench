@@ -8,7 +8,6 @@ import sqlite3
 import time
 from contextlib import closing
 from dataclasses import fields
-from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import BoundedSemaphore
@@ -17,42 +16,12 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from ... import siliconflow
 from .. import retrieval
 from ..base import MemoryEvent, MemoryItem, MemoryQuery, MemoryUsage
+from ..metering import meter_async
+from ..timeline import timeline
 
 TOP_K = 10
 PROTOCOL = "personal-named-union-v1"
 SCOPE = dict(app_id="amb", project_id="stream")
-
-
-def timeline(conversation, events):
-    """Use the visible session clock, with 1 ms per turn and 1 s per later event."""
-    sessions = {s["session_index"]: s for s in conversation["sessions"]}
-    clock = []
-    for i, event in enumerate(events):
-        if event["kind"] == "session":
-            raw = sessions[event["session"]]
-            stamp = raw["date_time"]
-            text = "\n".join([stamp, *(f"{m['speaker']}: {m['text']}" for m in raw["messages"])])
-            if text != event["text"]:
-                raise ValueError("EverOS dialogue differs from the frozen plan")
-            date = datetime.strptime(stamp, "%I:%M %p on %d %B, %Y").replace(tzinfo=timezone.utc)
-            base = int(date.timestamp() * 1000)
-            if clock and base <= clock[-1][0] + len(clock[-1][1]):
-                raise ValueError("Overlapping LoCoMo session clocks")
-            anchor = i
-            turns = [
-                dict(
-                    sender_id=m["speaker"].lower(),
-                    sender_name=m["speaker"],
-                    role="user",
-                    timestamp=base + j,
-                    content=m["text"],
-                )
-                for j, m in enumerate(raw["messages"])
-            ]
-            clock.append((base, turns))
-        else:
-            clock.append((base + (i - anchor) * 1000, []))
-    return clock
 
 
 def candidates(owners, results):
@@ -167,37 +136,8 @@ class EverOS:
     def _meter(self, resource, *, llm, language=False):
         from openai import APITimeoutError
 
-        original = resource.create
-
-        async def counted(**kwargs):
-            slots = self.slots if llm else None
-            if slots is not None:
-                while not slots.acquire(False):
-                    await asyncio.sleep(0.05)
-            try:
-                if self.failure:
-                    raise self.failure
-                answer = await original(**kwargs)
-            except Exception as exc:
-                # Some background strategies consume provider exceptions.
-                # EverOS can infer language in the episode stage after a language timeout.
-                if not (language and isinstance(exc, APITimeoutError)):
-                    self.failure = exc
-                raise
-            finally:
-                if slots is not None:
-                    slots.release()
-            usage = answer.usage
-            if llm:
-                self.usage.add_llm(
-                    usage.prompt_tokens if usage else None,
-                    usage.completion_tokens if usage else None,
-                )
-            else:
-                self.usage.add_embedding(usage.prompt_tokens if usage else None)
-            return answer
-
-        resource.create = counted
+        # EverOS falls back to the episode model after a language timeout.
+        meter_async(self, resource, llm=llm, ignore=(APITimeoutError,) if language else ())
 
     async def _call(self, endpoint, **payload):
         response = await self.api.post(endpoint, json={**SCOPE, **payload})

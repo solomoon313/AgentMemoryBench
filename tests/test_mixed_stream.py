@@ -8,9 +8,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from agentmemorybench.memories import runtime
 from agentmemorybench import runner
 from agentmemorybench.environments.locomo import PUBLIC, History, load_histories
+from agentmemorybench.execution import event as event_module
+from agentmemorybench.memories import runtime
 from agentmemorybench.memories.base import MemoryQuery
 from agentmemorybench.scenarios import mixed_stream as ms
 
@@ -181,7 +182,7 @@ def test_stream_boundaries(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runner, "online_judge", judge)
     monkeypatch.setattr(subprocess, "run", cli)
-    monkeypatch.setattr(runner, "run_episode", execute)
+    monkeypatch.setattr(event_module, "run_episode", execute)
     run = runner.run_stream(manifest, tmp_path, None, model="local", memory="none", judge=True)
     assert (run / "scored.jsonl").exists()
     assert inputs == ["first-question", "", "second-question", "third-question"]
@@ -229,7 +230,7 @@ def test_grading_failure_stops_stream_and_ungraded_mode_skips_judge(tmp_path, mo
     def grade(prediction, *, usage):
         raise RuntimeError("judge unavailable")
 
-    monkeypatch.setattr(runner, "run_claude", answer)
+    monkeypatch.setattr(event_module, "run_claude", answer)
     monkeypatch.setattr(runner, "online_judge", lambda _, **kwargs: nullcontext(grade))
     if judge:
         with pytest.raises(RuntimeError, match="judge unavailable"):

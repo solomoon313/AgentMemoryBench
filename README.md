@@ -195,7 +195,13 @@ consume no judge slots. The default is two. Both limits can change on resume.
 Separate launchers have independent limits. This setting does not cap RPM or TPM.
 
 The default root is `/mnt/data/AgentMemoryBench/outputs/b0-qwen38/<suite>/`.
-Keep `batch.json` and `plans/` unchanged. Rerun the same command to continue.
+Keep `batch.json`, `plans/` and `methods.json` together. The first launch
+with scheduled work records the access mode and method settings, including
+the retrieval tokenizer SHA-256, in `methods.json`. Planning alone does not
+require a tokenizer. For a batch created before this file existed, the
+launcher checks the method settings in existing stream manifests, including
+completed streams, before creating the file. If they differ, restore the
+original configuration or use a new output root. Rerun the same command to continue.
 You can change the job count. Choose a fresh `--output` for different seeds,
 data, model settings or a new experiment. Run one launcher per output suite.
 
@@ -589,6 +595,24 @@ workspace snapshots retain note modification times so Auto Dream can skip
 unchanged sources after resumption. Stage runs reuse B012 plans and
 write to `online/fixed/b8`.
 
+### Adding a memory method
+
+Register the bank factory, access mode and reproducibility settings in
+[`memories/registry.py`](agentmemorybench/memories/registry.py). The batch
+launcher and monitor use the same record for credentials and environment
+selection. Each factory receives a fresh stream context. Keep the method's
+LLM, prompts, storage and retrieval policy inside its adapter.
+
+All banks implement `update`. Retrieval banks expose `search`, with the
+shared injection limit applied in `memories/budget.py`. A native skill bank
+exposes `skills_dir` instead and needs no retrieval tokenizer. See
+[`tests/test_registry.py`](tests/test_registry.py) for an executable example.
+
+The stream loop delegates individual events and retries to `execution/`.
+`checkpoints.py` validates committed events, while `tracing/episode.py`
+recovers graded episodes. DSW launchers share `scripts/common.sh` and
+retain their method-specific setup commands.
+
 ### Inspect model and environment turns
 
 Follow the `trace` path in an event to `traces/<task>-<index>-<timestamp>.json`
@@ -614,7 +638,7 @@ python -m scripts.show_prompt "$TRACE" --turn 1
 python -m scripts.show_prompt "$TRACE" --turn 3
 ```
 
-For reuse, iterate `agentmemorybench.agents.recording.model_requests(trace)`.
+For reuse, iterate `agentmemorybench.tracing.messages.model_requests(trace)`.
 An HTTP error or `capture_error` marks an incomplete sample. `cli-only`
 means no Messages request was observed. Without `--turn`, the viewer also
 supports earlier CLI prompts and reconstruction from B1/B2 checkpoints.

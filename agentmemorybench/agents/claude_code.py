@@ -14,8 +14,8 @@ from tempfile import TemporaryDirectory
 from ..environments import TASKS, Controller, Session
 from ..environments.controller import DEFAULT_URL
 from ..environments.session import GRADED_STATUSES
+from ..tracing.proxy import record_messages
 from .mcp_server import serve_tools
-from .recording import record_messages
 
 
 def build_prompts(messages, question: str, memory: str) -> tuple[str, str]:

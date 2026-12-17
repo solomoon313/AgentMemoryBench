@@ -6,7 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 from agentmemorybench import batch, runner
+from agentmemorybench.checkpoints import worker_turns
+from agentmemorybench.execution import event as event_module
 from agentmemorybench.memories.base import MemoryEvent, MemoryQuery, MemoryUsage
+from agentmemorybench.memories.budget import pack_memory
 from agentmemorybench.memories.chunk_rag.memory import ChunkRAG
 from agentmemorybench.memories.retrieval import RetrievalMemory, history_text
 from agentmemorybench.memories.streamicl.memory import StreamICL
@@ -115,13 +118,13 @@ def test_joint_payload_limit_and_isolation(tokenizer, method):
     hits = bank.search(query, usage=MemoryUsage())
     assert len(hits) == 3
     record = {}
-    assert runner.pack_memory(hits, encoder, 12, record) == hits[0].content
+    assert pack_memory(hits, encoder, 12, record) == hits[0].content
     assert record["retrieved_tokens"] == 24 and record["injected_tokens"] == 8
     assert record["truncated_tokens"] == 16 and record["read_positions"] == [0]
     assert record["truncated"] and not record["retrieval"][1]["injected"]
-    assert runner.pack_memory(hits, encoder, 16, record) == "\n\n".join(h.content for h in hits[:2])
+    assert pack_memory(hits, encoder, 16, record) == "\n\n".join(h.content for h in hits[:2])
     assert record["read_positions"] == [0, 1]
-    payload = runner.pack_memory(hits, encoder, 5, record)
+    payload = pack_memory(hits, encoder, 5, record)
     assert len(encoder.encode(payload).ids) == 5 and record["retrieval"][0]["truncated"]
     assert not method(encoder).search(query, usage=MemoryUsage())
 
@@ -159,7 +162,7 @@ def test_embedding_outage_resumes_after_grade(tokenizer, tmp_path, monkeypatch, 
     monkeypatch.setenv("SILICONFLOW_API_KEY", "private-test-key")
     monkeypatch.setattr(RetrievalMemory, "embed", embed)
     monkeypatch.setattr(runner, "online_judge", lambda _, **kwargs: nullcontext(grade))
-    monkeypatch.setattr(runner, "run_claude", answer)
+    monkeypatch.setattr(event_module, "run_claude", answer)
     run = tmp_path / "runs"
     settings = dict(model="test", memory=method, judge=True, tokenizer=path, resume_dir=run)
     monkeypatch.setattr(runner.time, "sleep", lambda _: None)
@@ -209,7 +212,7 @@ def test_resume_terminal_trace_before_memory_update(
     def interrupted(*args, **kwargs):
         raise RuntimeError("interrupted")
 
-    monkeypatch.setattr(runner, "run_episode", interrupted)
+    monkeypatch.setattr(event_module, "run_episode", interrupted)
     monkeypatch.setattr(RetrievalMemory, "embed", lambda self, texts, usage: [[1]] * len(texts))
     settings = dict(memory="streamicl", tokenizer=path, model="test", resume_dir=root)
     with pytest.raises(RuntimeError, match="interrupted"):
@@ -241,7 +244,7 @@ def test_resume_terminal_trace_before_memory_update(
         reward=reward,
     )
     if captured:
-        trace["worker"] = dict(request="task", turns=runner.worker_turns(trace))
+        trace["worker"] = dict(request="task", turns=worker_turns(trace))
         trace["initial"] = dict(
             messages=[dict(role="user", content=[dict(type="text", text="old memory task")])]
         )
@@ -333,7 +336,9 @@ def test_legacy_cli_parse_error_retains_alfworld_limit_and_failed_chunks(
     turns[-1]["response"]["status"] = "task limit reached"
     raw = json.dumps(trace)
     path.write_text(raw)
-    monkeypatch.setattr(runner, "run_episode", lambda *a, **kw: pytest.fail("unexpected replay"))
+    monkeypatch.setattr(
+        event_module, "run_episode", lambda *a, **kw: pytest.fail("unexpected replay")
+    )
     monkeypatch.setattr(RetrievalMemory, "embed", lambda self, texts, usage: [[1]] * len(texts))
     runner.run_stream(
         plan,

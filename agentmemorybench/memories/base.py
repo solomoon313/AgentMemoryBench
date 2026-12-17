@@ -1,6 +1,7 @@
 """Memory interface for one stream. The runner controls access and visible feedback."""
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal, Protocol
 
 
@@ -74,10 +75,18 @@ class MemoryEvent:
 class Memory(Protocol):
     """One instance shares history across tasks within a single stream."""
 
+    def update(self, event: MemoryEvent, *, usage: MemoryUsage) -> None:
+        """Observe an event, including failed attempts. The method decides what to retain."""
+        ...
+
+
+class SearchMemory(Memory, Protocol):
     def search(self, query: MemoryQuery, *, usage: MemoryUsage) -> list[MemoryItem]:
         """Return items from earlier events in the order to present to the agent."""
         ...
 
-    def update(self, event: MemoryEvent, *, usage: MemoryUsage) -> None:
-        """Observe an event, including failed attempts. The method decides what to retain."""
-        ...
+
+class SkillMemory(Memory, Protocol):
+    """The CLI discovers skills directly in the stream workspace."""
+
+    skills_dir: Path

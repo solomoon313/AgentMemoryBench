@@ -2,9 +2,10 @@ import json
 
 import pytest
 
-from agentmemorybench.memories import runtime
 from agentmemorybench import runner
 from agentmemorybench.evaluation.efficiency import compare, event_cost
+from agentmemorybench.execution import event as event_module
+from agentmemorybench.memories import runtime
 from agentmemorybench.memories.base import MemoryItem, MemoryUsage
 
 
@@ -59,7 +60,7 @@ def test_stream_accounting_and_paired_delta(tmp_path, monkeypatch, use_tokenizer
             agent_elapsed_s=0.1,
         )
 
-    monkeypatch.setattr(runner, "run_claude", answer)
+    monkeypatch.setattr(event_module, "run_claude", answer)
     baseline = runner.run_stream(manifest, tmp_path, None, model="local", memory="none")
 
     class Metered:
@@ -125,6 +126,7 @@ def test_memory_timing_and_legacy_costs():
 
 def test_memory_report_includes_timings_and_calls(tmp_path):
     import csv
+
     from agentmemorybench import batch
     from agentmemorybench.evaluation.efficiency import summarize
 

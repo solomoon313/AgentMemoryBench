@@ -9,8 +9,9 @@ from unittest.mock import patch
 
 import pytest
 
-from agentmemorybench.evaluation import locomo
 from agentmemorybench import batch, runner
+from agentmemorybench.evaluation import locomo
+from agentmemorybench.execution import event as event_module
 
 
 @pytest.mark.skipif(not (locomo.SRC / "evaluate.py").exists(), reason="Run scripts/setup_judge.sh")
@@ -31,7 +32,9 @@ def local_worker(slug, memory, *, root, endpoint, **options):
     with (
         patch.object(locomo.siliconflow, "BASE_URL", endpoint),
         patch.object(
-            runner, "run_claude", return_value=dict(result="navy", exit_code=0, is_error=False)
+            event_module,
+            "run_claude",
+            return_value=dict(result="navy", exit_code=0, is_error=False),
         ),
     ):
         return batch.run_one(
@@ -178,7 +181,7 @@ def test_judge_stops_at_six_and_resumes_saved_answer(api, tmp_path, monkeypatch)
         answers.append(kwargs["question"])
         return dict(result="Blue skies", is_error=False, exit_code=0)
 
-    monkeypatch.setattr(runner, "run_claude", answer)
+    monkeypatch.setattr(event_module, "run_claude", answer)
     plan = tmp_path / "plans" / "db"
     plan.mkdir(parents=True)
     question = dict(qa_id="a", question="Which color?")

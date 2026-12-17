@@ -14,24 +14,9 @@ if [[ $mode == setup ]]; then
     cp scripts/{bge_reranker.sh,serve_reranker.py} /mnt/data/llm-serving/
     exit
 fi
-export PATH="$PWD/.venv/node_modules/.bin:$PATH"
-export ANTHROPIC_BASE_URL=http://127.0.0.1:18080 ANTHROPIC_API_KEY=local
+source scripts/common.sh
 export MEM0_TELEMETRY=False
 export AMB_BGE_TOKENIZER=/opt/llm-serving/models/bge-m3/tokenizer.json
 test -s "$AMB_BGE_TOKENIZER" || { echo "Start BGE-M3 first"; exit 1; }
-root=/mnt/data/AgentMemoryBench/outputs/qwen38-27b/online/fixed
-plans=()
-case "$mode" in
-    check) exec "$py" -m scripts.check_mem0 ;;
-    smoke) ;;
-    stage1|stage2)
-        if [[ ! -s "$root/b3-dated/$mode/batch.json" ]]; then
-            source_dir="$root/b012/$mode"
-            test -s "$source_dir/batch.json" || { echo "Freeze B012 plans in $source_dir first"; exit 1; }
-            plans=(--plans-from "$source_dir")
-        fi ;;
-    *) echo "Use setup, check, smoke, stage1 or stage2"; exit 2 ;;
-esac
-exec "$py" -u -m agentmemorybench.batch "$mode" --memory mem0 \
-    --tokenizer /opt/llm-serving/models/Qwen3.8-27B/tokenizer.json \
-    --output "$root/b3-dated" "${plans[@]}" "$@"
+if [[ $mode == check ]]; then exec "$py" -m scripts.check_mem0; fi
+run_matched_batch mem0 b3-dated "$@"

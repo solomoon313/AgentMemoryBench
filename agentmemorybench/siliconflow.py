@@ -14,10 +14,14 @@ class AccountPaused(RuntimeError):
     """Retrying with the same account cannot fix a key or balance error."""
 
 
+def key_name(role: str) -> str:
+    if role in {"Judge", "Embedding"}:
+        return "SILICONFLOW_API_KEY"
+    return f"{role.upper()}_SILICONFLOW_API_KEY"
+
+
 def api_key(role: str) -> str:
-    env = {"ReMe": REME_KEY, "Mem0": MEM0_KEY, "EverOS": EVEROS_KEY, "AWM": AWM_KEY}.get(
-        role, "SILICONFLOW_API_KEY"
-    )
+    env = key_name(role)
     key = os.getenv(env) or getpass(f"{role} SiliconFlow API key (hidden): ")
     if not key.strip():
         raise SystemExit(f"{env} is required.")
@@ -53,14 +57,7 @@ def check_account_error(cause, role):
 
 
 def redact(message: str) -> str:
-    for name in (
-        "SILICONFLOW_API_KEY",
-        MEM0_KEY,
-        REME_KEY,
-        EVEROS_KEY,
-        AWM_KEY,
-        "ANTHROPIC_API_KEY",
-    ):
-        if key := os.getenv(name):
+    for name, key in os.environ.items():
+        if key and (name.endswith("SILICONFLOW_API_KEY") or name == "ANTHROPIC_API_KEY"):
             message = message.replace(key, "[redacted]")
     return message

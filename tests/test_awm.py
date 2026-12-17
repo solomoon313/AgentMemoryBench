@@ -10,8 +10,10 @@ from unittest.mock import Mock
 import pytest
 
 from agentmemorybench import runner, siliconflow
+from agentmemorybench.execution import event as event_module
+from agentmemorybench.execution.retry import run_stage
 from agentmemorybench.memories.awm.memory import AWM, parse_workflows
-from agentmemorybench.memories.base import MemoryUsage, MemoryQuery
+from agentmemorybench.memories.base import MemoryQuery, MemoryUsage
 from scripts.check_awm import example
 
 
@@ -180,7 +182,7 @@ def test_resume_after_embedding_failure(tmp_path, service, monkeypatch):
         return out
 
     execute = Mock(side_effect=execute)
-    monkeypatch.setattr(runner, "run_episode", execute)
+    monkeypatch.setattr(event_module, "run_episode", execute)
     fail = True
 
     def embed(self, texts, usage):
@@ -191,7 +193,7 @@ def test_resume_after_embedding_failure(tmp_path, service, monkeypatch):
 
     monkeypatch.setattr(AWM, "embed", embed)
     qa = Mock(return_value=dict(result="answer", exit_code=0, is_error=False))
-    monkeypatch.setattr(runner, "run_claude", qa)
+    monkeypatch.setattr(event_module, "run_claude", qa)
     root = tmp_path / "run"
     pause = Event()
     settings = dict(memory="awm", model="test", tokenizer=path, resume_dir=root, global_pause=pause)
@@ -217,8 +219,10 @@ def test_resume_after_embedding_failure(tmp_path, service, monkeypatch):
 @pytest.mark.parametrize("status,attempts", [(401, 1), (402, 1), (429, 6)])
 def test_memory_llm_global_pause(method, status, attempts, tmp_path, service, monkeypatch):
     import asyncio
+
     import httpx
     import openai
+
     from agentmemorybench.memories.everos.memory import EverOS
 
     failure = openai.APIStatusError(
@@ -257,7 +261,7 @@ def test_memory_llm_global_pause(method, status, attempts, tmp_path, service, mo
     monkeypatch.setattr(pause, "wait", lambda seconds: False)
     expected = siliconflow.AccountPaused if status != 429 else openai.APIStatusError
     with pytest.raises(expected):
-        runner._run_stage(
+        run_stage(
             "execution write",
             bank.update,
             event,

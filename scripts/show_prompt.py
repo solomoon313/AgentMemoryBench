@@ -37,9 +37,12 @@ def reconstruct(path, tokenizer):
         raise ValueError("Incomplete injection record")
     memory = "\n\n".join(parts)
     if parts and record["retrieval"][0]["truncated"]:
-        from tokenizers import Tokenizer
-        from agentmemorybench.runner import pack_memory, MemoryItem
         from hashlib import sha256
+
+        from tokenizers import Tokenizer
+
+        from agentmemorybench.memories.base import MemoryItem
+        from agentmemorybench.memories.budget import pack_memory
 
         spec = json.loads((checkpoints.parent / "manifest.json").read_bytes())
         config = spec["retrieval"]
@@ -62,7 +65,7 @@ if __name__ == "__main__":
     if args.turn is None:
         print(reconstruct(args.trace, args.tokenizer))
     else:
-        from agentmemorybench.agents.recording import model_requests
+        from agentmemorybench.tracing.messages import model_requests
 
         requests = model_requests(json.loads(args.trace.read_bytes()))
         for i, request in enumerate(requests, 1):

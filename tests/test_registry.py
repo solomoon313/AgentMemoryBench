@@ -1,0 +1,85 @@
+"""Batch compatibility and a native skill bank without retrieval dependencies."""
+
+import json
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from agentmemorybench import batch, runner
+from agentmemorybench.execution import event
+from agentmemorybench.memories.registry import METHODS, Method, settings_for
+
+
+def test_legacy_batch_binds_tokenizer_before_starting_new_streams(tmp_path):
+    tokenizer = tmp_path / "tokenizer.json"
+    tokenizer.write_bytes(b"original")
+    args = SimpleNamespace(
+        memory=["streamicl"], tokenizer=tokenizer, memory_tokens=16384, embedding_backend="local"
+    )
+    jobs = {"streamicl/old": ("old", "streamicl"), "streamicl/new": ("new", "streamicl")}
+    old = tmp_path / "runs/streamicl/old"
+    old.mkdir(parents=True)
+    config = settings_for("streamicl", tokenizer, 16384, "local")
+    (old / "manifest.json").write_text(json.dumps({"events": [], **config}))
+    (old / "cost.json").write_text("{}")
+    tokenizer.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="incompatible retrieval"):
+        batch.freeze_methods(tmp_path, jobs, args)
+    assert not (tmp_path / "methods.json").exists()
+    tokenizer.write_bytes(b"original")
+    batch.freeze_methods(tmp_path, jobs, args)
+    assert json.loads((tmp_path / "methods.json").read_text()) == {
+        "streamicl": {"access": "retrieval", "settings": config}
+    }
+    args.jobs = 7
+    batch.freeze_methods(tmp_path, jobs, args)
+    tokenizer.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="tokenizer changed"):
+        batch.freeze_methods(tmp_path, jobs, args)
+
+
+def test_skill_only_bank(tmp_path, monkeypatch):
+    bank = SimpleNamespace(skills_dir=tmp_path / "skills", update=Mock())
+    monkeypatch.setitem(METHODS, "test-skills", Method("skill", lambda ctx: nullcontext(bank)))
+    plan = tmp_path / "plan.json"
+    plan.write_text(
+        json.dumps(
+            dict(
+                task="db",
+                seed=1,
+                history=0,
+                events=[
+                    dict(kind="qa", question="Q", qa_id="1"),
+                    dict(kind="execution", task="dbbench-std", index=0),
+                ],
+            )
+        )
+    )
+
+    def answer(*args, **kwargs):
+        assert not kwargs["memory"] and "skills_dir" not in kwargs
+        return dict(result="answer", exit_code=0, is_error=False)
+
+    def execute(controller, index, directory, **kw):
+        assert kw["skills_dir"] == bank.skills_dir and not kw["memory"]
+        path = directory / "db.json"
+        path.write_text(
+            json.dumps(
+                dict(
+                    initial=dict(messages=[dict(role="user", content="db")]),
+                    turns=[],
+                    cli={},
+                    status="completed",
+                    reward=1,
+                )
+            )
+        )
+        return path
+
+    monkeypatch.setattr(event, "run_claude", answer)
+    monkeypatch.setattr(event, "run_episode", execute)
+    run = runner.run_stream(plan, tmp_path, None, memory="test-skills", model="stub")
+    assert bank.update.call_count == 2
+    assert json.loads((run / "cost.json").read_text())["total"]["search_calls"] == 0

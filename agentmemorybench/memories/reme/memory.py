@@ -15,8 +15,10 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from ... import siliconflow
 from ..base import MemoryItem
-from ..everos.memory import timeline
-from ..retrieval import ENDPOINTS, MODEL as EMBEDDING, history_text
+from ..metering import meter_async
+from ..retrieval import ENDPOINTS, history_text
+from ..retrieval import MODEL as EMBEDDING
+from ..timeline import timeline
 
 MODEL = "Qwen/Qwen3-14B"
 PROTOCOL = "reme-0f2f673-session-dream-v2"
@@ -43,6 +45,16 @@ def messages_for(event, clock):
         label += f" feedback={event.feedback:g}"
     # The native history formatter drops structured tool results.
     return [message("observer", f"[{label}]\n{history_text(event)}", stamp)]
+
+
+def provider_parameters(kw, llm):
+    """Translate AgentScope parameters for SiliconFlow and local BGE."""
+    if llm:
+        kw.pop("reasoning_effort", None)
+        kw["extra_body"] = {"enable_thinking": False}
+        kw["max_tokens"] = kw.pop("max_completion_tokens", 4096)
+    else:
+        kw["encoding_format"] = "float"
 
 
 class ReMe:
@@ -121,43 +133,9 @@ class ReMe:
             client = component.model.client
             client.max_retries = 0
             client.timeout = 110
-            self._meter(
-                client.chat.completions if kind == "as_llm" else client.embeddings, kind == "as_llm"
-            )
-
-    def _meter(self, resource, llm):
-        create = resource.create
-
-        async def counted(**kw):
-            if llm:
-                kw.pop("reasoning_effort", None)
-                kw["extra_body"] = {"enable_thinking": False}
-                kw["max_tokens"] = kw.pop("max_completion_tokens", 4096)
-                if self.slots is not None:
-                    while not self.slots.acquire(False):
-                        await asyncio.sleep(0.05)
-            else:
-                kw["encoding_format"] = "float"
-            try:
-                if self.failure:
-                    raise self.failure
-                result = await create(**kw)
-            except Exception as exc:
-                self.failure = exc
-                raise
-            finally:
-                if llm and self.slots is not None:
-                    self.slots.release()
-            u = result.usage
-            if llm:
-                self.usage.add_llm(
-                    u.prompt_tokens if u else None, u.completion_tokens if u else None
-                )
-            else:
-                self.usage.add_embedding(u.prompt_tokens if u else None)
-            return result
-
-        resource.create = counted
+            llm = kind == "as_llm"
+            resource = client.chat.completions if llm else client.embeddings
+            meter_async(self, resource, llm=llm, configure=provider_parameters)
 
     def _job(self, name, **kwargs):
         self.failure = None

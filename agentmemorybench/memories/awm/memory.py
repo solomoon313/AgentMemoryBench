@@ -79,8 +79,7 @@ class AWM(RetrievalMemory):
 
     def close(self):
         self.client.close()
-        if "api" in self.__dict__:
-            self.api.close()
+        super().close()
 
     def checkpoint(self, event, usage):
         item = super().checkpoint(event, usage)

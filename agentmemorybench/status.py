@@ -14,6 +14,7 @@ from statistics import mean
 from urllib.request import urlopen
 
 from .evaluation.efficiency import memory_metrics
+from .memories.registry import METHODS
 
 INTERVAL = 30
 BEIJING = timezone(timedelta(hours=8))
@@ -240,6 +241,7 @@ class Monitor:
             return str(timedelta(seconds=int(seconds)))
 
         methods = args.memory
+        specs = [METHODS[m] for m in methods]
         groups = {m: Counter() for m in methods}
         cells = defaultdict(list)
         for name, (slug, m) in self.jobs.items():
@@ -299,17 +301,13 @@ class Monitor:
                 f"{args.suite} · Online / Fixed · {args.model} · Claude Code {self.version} · git {self.commit}",
                 "",
                 f"Seeds {', '.join(map(str, args.seeds))} · streams {args.jobs} · judge slots {args.judge_jobs}"
-                + (
-                    f" · memory LLM slots {args.memory_jobs}"
-                    if {"mem0", "everos", "awm", "reme"}.intersection(methods)
-                    else ""
-                )
+                + (f" · memory LLM slots {args.memory_jobs}" if any(m.role for m in specs) else "")
                 + f" · retries {args.retries}",
                 "",
                 "Judge Qwen/Qwen3-14B"
                 + (
                     f" · BGE-M3 ({args.embedding_backend}) · memory cap {args.memory_tokens:,} tokens"
-                    if methods != ["none"]
+                    if any(m.access == "retrieval" for m in specs)
                     else ""
                 ),
                 "",
@@ -370,18 +368,10 @@ class Monitor:
                     "",
                     "~~~bash",
                     "cd " + shlex.quote(str(Path(__file__).resolve().parents[1])),
-                    "source .venv-reme/bin/activate"
-                    if "reme" in methods
-                    else "source .venv-everos/bin/activate"
-                    if "everos" in methods
-                    else "source .venv-mem0/bin/activate"
-                    if "mem0" in methods
-                    else "source .venv/bin/activate",
-                    *(
-                        ["export AMB_BGE_TOKENIZER=/opt/llm-serving/models/bge-m3/tokenizer.json"]
-                        if "mem0" in methods
-                        else []
-                    ),
+                    "source "
+                    + next((m.venv for m in specs if m.venv != ".venv"), ".venv")
+                    + "/bin/activate",
+                    *(line for spec in specs for line in spec.resume_env),
                     'export PATH="$PWD/.venv/node_modules/.bin:$PATH"',
                     "export ANTHROPIC_BASE_URL=http://127.0.0.1:18080 ANTHROPIC_API_KEY=local",
                     "python -u -m agentmemorybench.batch " + shlex.join(sys.argv[1:]),

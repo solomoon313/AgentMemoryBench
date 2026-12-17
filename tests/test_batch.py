@@ -1,17 +1,17 @@
 import csv
 import json
 import sys
-from time import sleep
-from types import SimpleNamespace
 from contextlib import nullcontext
 from functools import partial
-from unittest.mock import patch
-from unittest.mock import Mock
+from time import sleep
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pytest
 
 from agentmemorybench import batch, runner
 from agentmemorybench.environments.locomo import PUBLIC
+from agentmemorybench.execution import event as event_module
 
 
 @pytest.mark.skipif(not PUBLIC.exists(), reason="Run scripts/setup_judge.sh")
@@ -105,8 +105,8 @@ def test_retry_pending_grading_and_rebuild_logs(tmp_path, monkeypatch):
         usage["judge_calls"] = 1
         return dict(qa_id=key, llm_score=int(key == "b"))
 
-    monkeypatch.setattr(runner, "run_claude", answer)
-    monkeypatch.setattr(runner, "run_episode", execute)
+    monkeypatch.setattr(event_module, "run_claude", answer)
+    monkeypatch.setattr(event_module, "run_episode", execute)
     monkeypatch.setattr(runner, "online_judge", lambda _, **kwargs: nullcontext(grade))
     assert batch.run_one(slug, root=tmp_path, url="local", model="test", retries=1) == (slug, True)
     run = tmp_path / "runs" / slug
@@ -147,13 +147,13 @@ def offline_worker(slug, memory, *, root, updates, global_pause, judge_slots, me
                 if (root / "answering").exists():
                     if slug == "broken":
                         raise RuntimeError("BadRequestError: Error code: 400")
-                    raise runner.siliconflow.AccountPaused("Insufficient SiliconFlow judge balance")
+                    raise batch.siliconflow.AccountPaused("Insufficient SiliconFlow judge balance")
                 sleep(0.02)
             raise AssertionError("Peer never started answering")
         return dict(llm_score=1)
 
     with (
-        patch.object(runner, "run_claude", answer),
+        patch.object(event_module, "run_claude", answer),
         patch.object(runner, "online_judge", lambda _, **kwargs: nullcontext(grade)),
         patch.object(runner.time, "sleep", lambda _: None),
     ):
@@ -233,7 +233,7 @@ def test_pause_interrupts_retry_wait(tmp_path, monkeypatch):
     pause.is_set.return_value = False
     pause.wait.return_value = True
     answer = Mock(side_effect=RuntimeError("vLLM offline"))
-    monkeypatch.setattr(runner, "run_claude", answer)
+    monkeypatch.setattr(event_module, "run_claude", answer)
     with pytest.raises(runner.StreamPaused):
         runner.run_stream(
             plan, tmp_path, None, model="test", memory="none", retries=5, global_pause=pause

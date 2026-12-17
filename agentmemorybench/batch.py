@@ -1,31 +1,29 @@
 """Run matched online streams, in order within each stream."""
 
 import argparse
-import csv
 import json
 import os
 import shutil
 import sys
 import time
 from collections import Counter
-from queue import Empty
 from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
 from multiprocessing import get_context
 from pathlib import Path
+from queue import Empty
 
 from . import siliconflow
 from .environments import TASKS, Controller
 from .environments.controller import DEFAULT_URL
 from .environments.locomo import PUBLIC, load_histories
-from .evaluation.efficiency import memory_metrics
 from .evaluation.locomo import MODEL, judge_api_key
-from .memories.mem0.memory import SESSION_FORMAT
-from .memories.reme import memory as reme
-from .memories.awm import memory as awm
-from .memories.everos.memory import PROTOCOL
+from .evaluation.report import report
+from .execution.retry import StreamPaused
+from .memories.budget import DEFAULT_BUDGET
+from .memories.registry import MEMORIES, METHODS, settings_for
 from .memories.retrieval import ENDPOINTS
-from .runner import DEFAULT_BUDGET, MEMORIES, StreamPaused, run_stream
+from .runner import run_stream
 from .scenarios.mixed_stream import DOMAINS, assignments, write_plan
 from .status import Monitor, count_event
 
@@ -116,7 +114,7 @@ def run_one(
                 Controller(url),
                 model=model,
                 memory=memory,
-                tokenizer=tokenizer if memory != "none" else None,
+                tokenizer=tokenizer if METHODS[memory].access == "retrieval" else None,
                 memory_tokens=memory_tokens,
                 embedding_backend=embedding_backend,
                 judge=True,
@@ -250,61 +248,97 @@ def run_parallel(
         return [result.get() for result in results]
 
 
-def report(root: Path, streams: list[str]):
-    metrics = (
-        "agent_tokens memory_llm_tokens embedding_tokens rerank_tokens "
-        "retrieved_items retrieved_tokens injected_items injected_tokens truncated_tokens "
-        "search_calls update_calls search_elapsed_s update_elapsed_s snapshot_elapsed_s "
-        "update_excl_snapshot_s memory_llm_calls embedding_calls rerank_calls judge_calls"
-    ).split()
-    fields = [
-        "stream",
-        "status",
-        "qa",
-        "qa_correct",
-        "qa_accuracy",
-        "execution",
-        "successes",
-        "success_rate",
-        *metrics,
-        "truncation_rate",
-        "writes",
-        "actions",
-        "wall_elapsed_s",
-    ]
-    rows = []
-    for slug in streams:
-        path = root / "runs" / slug / "cost.json"
-        if not path.exists():
-            rows.append(dict(stream=slug, status="incomplete"))
-            continue
-        cost = json.loads(path.read_text(encoding="utf-8"))
-        qa = cost["by_kind"]["qa"]["count"]
-        execution = cost["by_kind"]["execution"]["count"]
-        total = memory_metrics(cost["total"])
-        rows.append(
-            dict(
-                stream=slug,
-                status="complete",
-                qa=qa,
-                qa_correct=cost["qa_correct"],
-                qa_accuracy=cost["qa_correct"] / qa,
-                execution=execution,
-                successes=cost["execution_successes"],
-                success_rate=cost["execution_successes"] / execution,
-                **{k: total.get(k) for k in metrics},
-                truncation_rate=cost.get("truncation_rate", 0),
-                writes=total["actual_writes"],
-                actions=total["action_count"],
-                wall_elapsed_s=cost["wall_elapsed_s"],
-            )
+def prepare_batch(args, seeds, parser):
+    root = args.output / args.suite
+    index = root / "batch.json"
+    if args.resume and not index.exists():
+        parser.error(f"No saved batch at {index}")
+    settings = dict(
+        suite=args.suite,
+        seeds=seeds,
+        model=args.model,
+        memory="none" if args.memory == ["none"] else args.memory,
+        effort="medium",
+        judge_model=MODEL,
+    )
+    if any(METHODS[m].access == "retrieval" for m in args.memory):
+        if not args.plan_only and (
+            not args.tokenizer or not args.tokenizer.is_file() or args.memory_tokens < 1
+        ):
+            parser.error("Retrieval requires a local --tokenizer and positive --memory-tokens")
+        settings["memory_tokens"] = args.memory_tokens
+        settings["embedding_backend"] = args.embedding_backend
+    # Preserve the original batch.json contract for existing DSW runs.
+    for name in args.memory:
+        options = METHODS[name].options
+        for key in ("protocol", "session_format"):
+            if key in options:
+                settings[f"{name}_{key}"] = options[key]
+    if index.exists():
+        batch = json.loads(index.read_text(encoding="utf-8"))
+        if batch["settings"] != settings:
+            parser.error(f"Different batch settings in {root}. Choose a new --output.")
+        streams = batch["streams"]
+    else:
+        if args.plans_from:
+            source = json.loads((args.plans_from / "batch.json").read_text(encoding="utf-8"))
+            if any(source["settings"][k] != settings[k] for k in ("suite", "seeds")):
+                parser.error("Source plans must have the same suite and seeds")
+            streams = source["streams"]
+            for slug in streams:
+                dest = root / "plans" / slug
+                dest.mkdir(parents=True, exist_ok=True)
+                for name in ("manifest.json", "questions.jsonl"):
+                    shutil.copyfile(args.plans_from / "plans" / slug / name, dest / name)
+        else:
+            streams = freeze(root, args.suite, seeds, Controller(args.url), args.data)
+        index.write_text(
+            json.dumps(dict(settings=settings, streams=streams), indent=2), encoding="utf-8"
         )
-    path = root / "summary.csv"
-    with path.open("w", newline="", encoding="utf-8") as file:
-        writer = csv.DictWriter(file, fieldnames=fields)
-        writer.writeheader()
-        writer.writerows(rows)
-    print(f"{sum(r['status'] == 'complete' for r in rows)}/{len(rows)} complete | {path}")
+    jobs = {
+        slug if method == "none" else f"{method}/{slug}": (slug, method)
+        for slug in streams
+        for method in args.memory
+    }
+    if args.resume and args.resume not in jobs:
+        parser.error(f"Unknown stream {args.resume!r} in {index}")
+    pending = [
+        job
+        for name, job in jobs.items()
+        if (not args.resume or name == args.resume)
+        and not (root / "runs" / name / "cost.json").exists()
+    ]
+    print(f"{index} | {len(jobs)} runs, {len(pending)} scheduled", flush=True)
+    return root, jobs, pending
+
+
+def freeze_methods(root, jobs, args):
+    """Bind methods at first execution, including runs created by --plan-only."""
+    path = root / "methods.json"
+    expected = {
+        m: dict(
+            access=METHODS[m].access,
+            settings=settings_for(m, args.tokenizer, args.memory_tokens, args.embedding_backend),
+        )
+        for m in args.memory
+    }
+    if path.exists():
+        if json.loads(path.read_text(encoding="utf8")) != expected:
+            raise ValueError(
+                f"Memory settings or tokenizer changed in {root}. Choose a new --output."
+            )
+        return
+    # One-time migration: verify even completed streams before allowing new ones.
+    for name, (_, method) in jobs.items():
+        if not expected[method]["settings"]:
+            continue
+        manifest = root / "runs" / name / "manifest.json"
+        if manifest.exists():
+            saved = json.loads(manifest.read_text(encoding="utf8"))
+            for key, value in expected[method]["settings"].items():
+                if saved.get(key) != value:
+                    raise ValueError(f"{manifest}: incompatible {key} settings")
+    path.write_text(json.dumps(expected, indent=2), encoding="utf8")
 
 
 def main():
@@ -352,70 +386,14 @@ def main():
     if len(set(args.memory)) != len(args.memory):
         parser.error("Specify each memory method once")
 
-    root = args.output / args.suite
-    index = root / "batch.json"
-    if args.resume and not index.exists():
-        parser.error(f"No saved batch at {index}")
-    settings = dict(
-        suite=args.suite,
-        seeds=seeds,
-        model=args.model,
-        memory="none" if args.memory == ["none"] else args.memory,
-        effort="medium",
-        judge_model=MODEL,
-    )
-    if args.memory != ["none"]:
-        if not args.plan_only and (
-            not args.tokenizer or not args.tokenizer.is_file() or args.memory_tokens < 1
-        ):
-            parser.error("Retrieval requires a local --tokenizer and positive --memory-tokens")
-        settings["memory_tokens"] = args.memory_tokens
-        settings["embedding_backend"] = args.embedding_backend
-    if "reme" in args.memory:
-        settings["reme_protocol"] = reme.PROTOCOL
-    if "awm" in args.memory:
-        settings["awm_protocol"] = awm.PROTOCOL
-    if "mem0" in args.memory:
-        settings["mem0_session_format"] = SESSION_FORMAT
-    if "everos" in args.memory:
-        settings["everos_protocol"] = PROTOCOL
-    if index.exists():
-        batch = json.loads(index.read_text(encoding="utf-8"))
-        if batch["settings"] != settings:
-            parser.error(f"Different batch settings in {root}. Choose a new --output.")
-        streams = batch["streams"]
-    else:
-        if args.plans_from:
-            source = json.loads((args.plans_from / "batch.json").read_text(encoding="utf-8"))
-            if any(source["settings"][k] != settings[k] for k in ("suite", "seeds")):
-                parser.error("Source plans must have the same suite and seeds")
-            streams = source["streams"]
-            for slug in streams:
-                dest = root / "plans" / slug
-                dest.mkdir(parents=True, exist_ok=True)
-                for name in ("manifest.json", "questions.jsonl"):
-                    shutil.copyfile(args.plans_from / "plans" / slug / name, dest / name)
-        else:
-            streams = freeze(root, args.suite, seeds, Controller(args.url), args.data)
-        index.write_text(
-            json.dumps(dict(settings=settings, streams=streams), indent=2), encoding="utf-8"
-        )
-    jobs = {
-        slug if method == "none" else f"{method}/{slug}": (slug, method)
-        for slug in streams
-        for method in args.memory
-    }
-    if args.resume and args.resume not in jobs:
-        parser.error(f"Unknown stream {args.resume!r} in {index}")
-    pending = [
-        job
-        for name, job in jobs.items()
-        if (not args.resume or name == args.resume)
-        and not (root / "runs" / name / "cost.json").exists()
-    ]
-    print(f"{index} | {len(jobs)} runs, {len(pending)} scheduled", flush=True)
+    root, jobs, pending = prepare_batch(args, seeds, parser)
     if args.plan_only:
         return
+    if pending:
+        try:
+            freeze_methods(root, jobs, args)
+        except ValueError as exc:
+            parser.error(str(exc))
     args.seeds = seeds
     monitor = Monitor(root, jobs, args)
     print(f"Status: {monitor.path}", flush=True)
@@ -423,8 +401,9 @@ def main():
     failed = []
     if pending:
         methods = {method for _, method in pending}
+        roles = [METHODS[m].role for m in args.memory if m in methods and METHODS[m].role]
         limits = f"Concurrency | streams={args.jobs} | judge={args.judge_jobs}"
-        if methods & {"mem0", "everos", "awm", "reme"}:
+        if roles:
             limits += f" | memory LLM={args.memory_jobs}"
         print(limits)
         worker = partial(
@@ -441,14 +420,8 @@ def main():
         # LoCoMo-Refined shares a judge client inside each process.
         try:
             os.environ["SILICONFLOW_API_KEY"] = judge_api_key()
-            if "reme" in methods:
-                os.environ[siliconflow.REME_KEY] = siliconflow.api_key("ReMe")
-            if "awm" in methods:
-                os.environ[siliconflow.AWM_KEY] = siliconflow.api_key("AWM")
-            if "everos" in methods:
-                os.environ[siliconflow.EVEROS_KEY] = siliconflow.api_key("EverOS")
-            if "mem0" in methods:
-                os.environ[siliconflow.MEM0_KEY] = siliconflow.api_key("Mem0")
+            for role in roles:
+                os.environ[siliconflow.key_name(role)] = siliconflow.api_key(role)
             outcomes = run_parallel(
                 worker,
                 pending,
