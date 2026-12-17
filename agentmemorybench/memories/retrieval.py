@@ -92,3 +92,26 @@ class RetrievalMemory:
             MemoryItem(e["content"], (e["position"],), score, e["chunk"])
             for score, e in ranked[: self.top_k]
         ]
+
+
+RERANK_URL = "http://127.0.0.1:18082/v1/rerank"
+RERANK_MODEL = "BAAI/bge-reranker-v2-m3"
+
+
+def rerank(client, query, documents, usage):
+    response = client.post(
+        RERANK_URL,
+        json={
+            "model": RERANK_MODEL,
+            "query": query,
+            "documents": documents,
+        },
+    )
+    response.raise_for_status()
+    body = response.json()
+    rows = body["results"]
+    if sorted(r["index"] for r in rows) != list(range(len(documents))):
+        raise RuntimeError("Reranker did not return every candidate exactly once")
+    usage.rerank_calls += 1
+    usage.rerank_tokens += body["usage"]["total_tokens"]
+    return [(row["index"], row["relevance_score"]) for row in rows]

@@ -18,8 +18,6 @@ from ... import siliconflow
 from .. import retrieval
 from ..base import MemoryEvent, MemoryItem, MemoryQuery, MemoryUsage
 
-RERANK_URL = "http://127.0.0.1:18082/v1/rerank"
-RERANK_MODEL = "BAAI/bge-reranker-v2-m3"
 MODEL = "Qwen/Qwen3-14B"
 TOP_K = 30
 
@@ -236,28 +234,12 @@ class Mem0:
         if not hits:
             return []
         # SDK rerank failures silently restore the original order. Fail visibly here.
-        response = self.reranker.post(
-            RERANK_URL,
-            json={
-                "model": RERANK_MODEL,
-                "query": query.text,
-                "documents": [h["memory"] for h in hits],
-            },
-        )
-        response.raise_for_status()
-        body = response.json()
-        rows = body["results"]
-        if sorted(r["index"] for r in rows) != list(range(len(hits))):
-            raise RuntimeError("Reranker did not return every candidate exactly once")
-        usage.rerank_calls += 1
-        usage.rerank_tokens += body["usage"]["total_tokens"]
+        ranking = retrieval.rerank(self.reranker, query.text, [h["memory"] for h in hits], usage)
         items = []
-        for row in rows:
-            hit = hits[row["index"]]
+        for i, score in ranking:
+            hit = hits[i]
             content = hit["memory"]
             if date := hit["metadata"].get("session_date"):
                 content = f"[Conversation date: {date}]\n{content}"
-            items.append(
-                MemoryItem(content, (hit["metadata"]["position"],), row["relevance_score"])
-            )
+            items.append(MemoryItem(content, (hit["metadata"]["position"],), score))
         return items

@@ -1,0 +1,110 @@
+"""B4 protocol and error propagation tests. No third-party service calls."""
+
+import asyncio
+from threading import BoundedSemaphore
+from types import SimpleNamespace
+
+import pytest
+
+from agentmemorybench.memories.base import MemoryQuery, MemoryUsage
+from agentmemorybench.memories.everos.memory import EverOS, timeline, candidates
+from agentmemorybench.memories import retrieval
+
+
+def test_clock():
+    conversation = dict(
+        sessions=[
+            dict(
+                session_index=1,
+                date_time="3:47 pm on 17 March, 2022",
+                messages=[dict(speaker="John", text="Hello"), dict(speaker="James", text="Hi")],
+            )
+        ]
+    )
+    events = [
+        dict(kind="session", session=1, text="3:47 pm on 17 March, 2022\nJohn: Hello\nJames: Hi"),
+        dict(kind="execution"),
+        dict(kind="qa"),
+    ]
+    clock = timeline(conversation, events)
+    assert [t for t, _ in clock] == [1647532020000, 1647532021000, 1647532022000]
+    assert [m["sender_id"] for m in clock[0][1]] == ["john", "james"]
+    assert clock[0][1][1]["timestamp"] == 1647532020001
+    events[0]["text"] = "changed"
+    with pytest.raises(ValueError, match="frozen"):
+        timeline(conversation, events)
+
+
+def test_global_rank_with_duplicate_episodes(monkeypatch):
+    bank = EverOS.__new__(EverOS)
+    bank.owners = ["james", "john", "observer"]
+    bank.reranker = None
+    calls = []
+
+    async def call(endpoint, **kw):
+        assert endpoint == "search" and kw["top_k"] == 10 and kw["include_profile"]
+        who = kw["user_id"]
+        calls.append(who)
+        start = 10 if who == "observer" else 0
+        return dict(
+            episodes=[
+                dict(
+                    session_id=f"event-{i}", episode=f"memory {i}", timestamp="2022-03-17T10:00:00Z"
+                )
+                for i in range(start, start + 10)
+            ],
+            profiles=[
+                dict(profile_data=dict(summary="(no summary)" if who == "observer" else who))
+            ],
+        )
+
+    bank._call = call
+
+    def rank(client, query, docs, usage):
+        assert len(docs) == 20
+        return [(i, i / 20) for i in reversed(range(20))]
+
+    monkeypatch.setattr(retrieval, "rerank", rank)
+    with asyncio.Runner() as bank_loop:
+        bank.loop = bank_loop
+        results = bank.search(MemoryQuery(20, "locomo", "test"), usage=MemoryUsage())
+    assert calls == bank.owners
+    assert len(results) == 12
+    assert results[0].content.startswith("[Profile: james]")
+    assert [r.source_positions[0] for r in results[2:]] == list(range(19, 9, -1))
+
+
+def test_same_text_across_sessions_is_retained():
+    hits = dict(episodes=[dict(session_id=str(i), episode="hello") for i in range(2)])
+    assert len(candidates(["a", "b"], [hits, hits])[1]) == 2
+
+
+def test_serial_llm_limit_and_failure():
+    bank = EverOS.__new__(EverOS)
+    bank.slots = BoundedSemaphore(1)
+    bank.failure = None
+    bank.usage = MemoryUsage()
+    active = peak = calls = 0
+
+    async def create(**kw):
+        nonlocal active, peak, calls
+        calls += 1
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.005)
+        active -= 1
+        if kw.get("fail"):
+            raise RuntimeError("429")
+        return SimpleNamespace(usage=SimpleNamespace(prompt_tokens=5, completion_tokens=1))
+
+    api = SimpleNamespace(create=create)
+    bank._meter(api, llm=True)
+
+    async def run():
+        await asyncio.gather(api.create(), api.create())
+        failures = await asyncio.gather(api.create(fail=True), api.create(), return_exceptions=True)
+        assert all("429" in str(e) for e in failures)
+
+    asyncio.run(run())
+    assert peak == 1 and calls == 3 and bank.usage.llm_calls == 2
+    assert bank.slots.acquire(False)

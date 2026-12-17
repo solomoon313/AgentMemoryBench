@@ -21,6 +21,7 @@ from .environments.locomo import PUBLIC, load_histories
 from .evaluation.efficiency import memory_metrics
 from .evaluation.locomo import MODEL, judge_api_key
 from .memories.mem0.memory import SESSION_FORMAT
+from .memories.everos.memory import PROTOCOL
 from .memories.retrieval import ENDPOINTS
 from .runner import DEFAULT_BUDGET, MEMORIES, StreamPaused, run_stream
 from .scenarios.mixed_stream import DOMAINS, assignments, write_plan
@@ -327,7 +328,7 @@ def main():
         "--memory-jobs",
         type=int,
         default=2,
-        help="Maximum concurrent memory LLM requests in this batch (Mem0 extraction)",
+        help="Maximum concurrent memory LLM requests in this batch",
     )
     parser.add_argument("--seeds", type=int, nargs="+")
     parser.add_argument("--retries", type=int, default=5, help="Extra attempts per failed stage")
@@ -370,6 +371,8 @@ def main():
         settings["embedding_backend"] = args.embedding_backend
     if "mem0" in args.memory:
         settings["mem0_session_format"] = SESSION_FORMAT
+    if "everos" in args.memory:
+        settings["everos_protocol"] = PROTOCOL
     if index.exists():
         batch = json.loads(index.read_text(encoding="utf-8"))
         if batch["settings"] != settings:
@@ -413,9 +416,9 @@ def main():
     monitor.write("INITIALIZING")
     failed = []
     if pending:
-        uses_mem0 = any(method == "mem0" for _, method in pending)
+        methods = {method for _, method in pending}
         limits = f"Concurrency | streams={args.jobs} | judge={args.judge_jobs}"
-        if uses_mem0:
+        if methods & {"mem0", "everos"}:
             limits += f" | memory LLM={args.memory_jobs}"
         print(limits)
         worker = partial(
@@ -432,7 +435,9 @@ def main():
         # LoCoMo-Refined shares a judge client inside each process.
         try:
             os.environ["SILICONFLOW_API_KEY"] = judge_api_key()
-            if uses_mem0:
+            if "everos" in methods:
+                os.environ[siliconflow.EVEROS_KEY] = siliconflow.api_key("EverOS")
+            if "mem0" in methods:
                 os.environ[siliconflow.MEM0_KEY] = siliconflow.api_key("Mem0")
             outcomes = run_parallel(
                 worker,

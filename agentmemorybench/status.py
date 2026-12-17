@@ -299,7 +299,11 @@ class Monitor:
                 f"{args.suite} · Online / Fixed · {args.model} · Claude Code {self.version} · git {self.commit}",
                 "",
                 f"Seeds {', '.join(map(str, args.seeds))} · streams {args.jobs} · judge slots {args.judge_jobs}"
-                + (f" · memory LLM slots {args.memory_jobs}" if "mem0" in methods else "")
+                + (
+                    f" · memory LLM slots {args.memory_jobs}"
+                    if {"mem0", "everos"}.intersection(methods)
+                    else ""
+                )
                 + f" · retries {args.retries}",
                 "",
                 "Judge Qwen/Qwen3-14B"
@@ -366,7 +370,9 @@ class Monitor:
                     "",
                     "~~~bash",
                     "cd " + shlex.quote(str(Path(__file__).resolve().parents[1])),
-                    "source .venv-mem0/bin/activate"
+                    "source .venv-everos/bin/activate"
+                    if "everos" in methods
+                    else "source .venv-mem0/bin/activate"
                     if "mem0" in methods
                     else "source .venv/bin/activate",
                     *(

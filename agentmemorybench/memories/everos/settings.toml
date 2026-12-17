@@ -1,0 +1,28 @@
+[llm]
+model = "Qwen/Qwen3-14B"
+base_url = "https://api.siliconflow.cn/v1"
+response_format_mode = "json_object"
+temperature = 0
+timeout_seconds = 110
+sdk_max_retries = 0
+extra = {extra_body = {enable_thinking = false}}
+
+[llm.language]
+timeout_seconds = 110
+
+[embedding]
+model = "BAAI/bge-m3"
+base_url = "http://127.0.0.1:18081/v1"
+api_key = "local"
+dim = 1024
+batch_size = 8
+max_retries = 0
+
+[memorize]
+mode = "chat"
+
+[cascade]
+watcher_enabled = false
+
+[logging]
+level = "WARNING"

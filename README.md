@@ -487,6 +487,45 @@ the extraction, prompt hash, time and usage. Each completed store has a
 fresh `--output` when changing inputs. Compare costs per session since F
 makes 37 calls. Successful request time excludes rate-limit waits.
 
+### B4 personal memory with EverOS OSS
+
+Use the existing Claude CLI, LoCoMo-Refined checkout, Qwen agent, BGE-M3
+and BGE reranker. EverOS requires Python 3.12 or newer. Setup uses uv
+and a dedicated Python 3.13 environment. The BGE server must accept
+OpenAI base64 requests. If an older server is running, replace its
+serve_bge.py with the current script and restart it between experiments.
+
+```bash
+cd /mnt/workspace/AgentMemoryBench
+bash scripts/run_everos.sh setup
+bash scripts/run_everos.sh check
+bash scripts/run_everos.sh smoke --jobs 1 --judge-jobs 1 --memory-jobs 1
+```
+
+The check writes two synthetic events and reopens their database. Both
+commands use paid SiliconFlow extraction. Set EVEROS_SILICONFLOW_API_KEY
+or use the hidden prompt. The judge uses SILICONFLOW_API_KEY separately.
+The launcher defaults to one in-flight memory LLM call across the batch.
+This does not limit requests or tokens per minute.
+
+Each stream embeds EverOS 1.8.0 in chat mode with a private local root.
+LoCoMo participants retain their names and distinct user IDs. QA and
+execution history including visible feedback belongs to observer. Session
+times are interpreted as UTC, turns advance by milliseconds and later
+events by seconds. Synchronous add and flush are followed by background
+extraction and index draining. Writes count MemCells, not owner copies.
+Two alternating snapshots live under each run's memory directory.
+
+Every logical search queries all three owners with hybrid top-10 and
+profiles enabled. Identical episode texts within a session are deduplicated
+before global BGE reranking. Nonempty profiles and up to ten episodes
+share the same 16,384-token injection cap. The built-in agent track and
+provider reranker are disabled. Measured hook usage excludes startup probes.
+
+Use `stage1` or `stage2` in place of `smoke` to reuse the corresponding
+B012 plans. Outputs go under `/mnt/data/AgentMemoryBench/outputs/qwen38-27b/online/fixed/b4`.
+Rerun the same command to resume.
+
 ### Freeze a schedule
 
 Run `bash scripts/setup_judge.sh` once to install the pinned LoCoMo-Refined

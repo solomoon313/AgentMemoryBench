@@ -282,13 +282,14 @@ def test_independent_memory_limit():
     ) == [("probe", True)]
 
 
-def test_mem0_keys_prompt_once_per_pending_batch(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("method", "role"), [("mem0", "Mem0"), ("everos", "EverOS")])
+def test_memory_keys_prompt_once_per_pending_batch(tmp_path, monkeypatch, method, role):
     from agentmemorybench.evaluation import locomo
 
     monkeypatch.setattr(locomo, "SRC", tmp_path)
     (tmp_path / "evaluate.py").touch()
     monkeypatch.setenv("SILICONFLOW_API_KEY", "")
-    monkeypatch.setenv("MEM0_SILICONFLOW_API_KEY", "")
+    monkeypatch.setenv(f"{method.upper()}_SILICONFLOW_API_KEY", "")
     monkeypatch.setattr("agentmemorybench.status.hardware", lambda: [])
     prompts = []
     monkeypatch.setattr(
@@ -313,23 +314,23 @@ def test_mem0_keys_prompt_once_per_pending_batch(tmp_path, monkeypatch):
         str(plan),
         "--memory",
         "none",
-        "mem0",
+        method,
     ]
     monkeypatch.setattr(sys, "argv", args)
     batch.main()
-    assert prompts == ["Judge", "Mem0"]
+    assert prompts == ["Judge", role]
     assert run.call_args.kwargs["memory_jobs"] == 2
     assert locomo.judge_api_key() == "Judge-secret"
-    assert batch.siliconflow.api_key("Mem0") == "Mem0-secret"
-    monkeypatch.delenv("MEM0_SILICONFLOW_API_KEY")
+    assert batch.siliconflow.api_key(role) == role + "-secret"
+    monkeypatch.delenv(f"{method.upper()}_SILICONFLOW_API_KEY")
     monkeypatch.setattr(sys, "argv", [*args, "--resume", slug])
     batch.main()
-    assert prompts == ["Judge", "Mem0"]
-    monkeypatch.setattr(sys, "argv", [*args, "--resume", "mem0/" + slug, "--memory-jobs", "1"])
+    assert prompts == ["Judge", role]
+    monkeypatch.setattr(sys, "argv", [*args, "--resume", method + "/" + slug, "--memory-jobs", "1"])
     batch.main()
     assert run.call_args.kwargs["memory_jobs"] == 1
     assert "memory LLM slots 1" in (tmp_path / "smoke/status.md").read_text(encoding="utf-8")
-    assert prompts == ["Judge", "Mem0", "Mem0"]
+    assert prompts == ["Judge", role, role]
     for path in (tmp_path / "smoke").rglob("*"):
         if path.is_file():
             assert b"-secret" not in path.read_bytes()

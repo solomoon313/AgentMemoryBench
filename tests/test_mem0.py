@@ -164,7 +164,7 @@ def services(monkeypatch):
         url = f"http://127.0.0.1:{server.server_port}/v1"
         monkeypatch.setattr(memory.siliconflow, "BASE_URL", url)
         monkeypatch.setitem(memory.retrieval.ENDPOINTS, "local", url)
-        monkeypatch.setattr(memory, "RERANK_URL", url + "/rerank")
+        monkeypatch.setattr(memory.retrieval, "RERANK_URL", url + "/rerank")
         threading.Thread(target=server.serve_forever, daemon=True).start()
         yield state
         server.shutdown()
