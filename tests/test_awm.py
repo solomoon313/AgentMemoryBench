@@ -1,0 +1,227 @@
+"""Exercise induction and resumption without contacting any model provider."""
+
+import json
+from contextlib import closing
+from dataclasses import replace
+from threading import BoundedSemaphore, Event
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from agentmemorybench import runner, siliconflow
+from agentmemorybench.memories.awm.memory import AWM, parse_workflows
+from agentmemorybench.memories.base import MemoryUsage, MemoryQuery
+from scripts.check_awm import example
+
+
+@pytest.fixture
+def service(monkeypatch):
+    import openai
+
+    workflow = """## Find maxima
+Look up the largest value
+execute_sql: inspect <table>
+execute_sql: select the maximum of <field>"""
+    result = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=workflow + "\n\n" + workflow))],
+        usage=SimpleNamespace(prompt_tokens=100, completion_tokens=25),
+    )
+    create = Mock(return_value=result)
+    monkeypatch.setenv("AWM_SILICONFLOW_API_KEY", "test-memory")
+    monkeypatch.setattr(
+        openai,
+        "OpenAI",
+        lambda **kw: SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create)), close=lambda: None
+        ),
+    )
+    return create
+
+
+def test_policy_and_retrieval(service, tmp_path, monkeypatch):
+    slots = BoundedSemaphore(1)
+
+    def embed(self, texts, usage):
+        usage.add_embedding(7)
+        return [[1.0, 0.0]] * len(texts)
+
+    monkeypatch.setattr(AWM, "embed", embed)
+    event = example()
+    with closing(AWM(None, "local", tmp_path, slots)) as bank:
+        for skipped in (
+            replace(event, kind="session"),
+            replace(event, kind="qa"),
+            replace(event, feedback=0.5),
+            replace(event, feedback=0),
+        ):
+            u = MemoryUsage()
+            bank.update(skipped, usage=u)
+            assert (u.actual_writes, u.llm_calls, u.embedding_calls) == (0, 0, 0)
+        for i in range(4):
+            bank.update(example(i), usage=MemoryUsage())
+        bank.update(replace(event, position=4, task="os-std"), usage=MemoryUsage())
+        assert not bank.entries
+        service.assert_not_called()
+        u = MemoryUsage()
+        bank.update(replace(example(4), position=5), usage=u)
+        assert (u.actual_writes, u.llm_calls, u.embedding_calls) == (1, 1, 1)
+        assert slots.acquire(False)
+        slots.release()
+        args = service.call_args.kwargs
+        assert args["temperature"] == 0 and not args["extra_body"]["enable_thinking"]
+        assert len(args["messages"]) == 1 and "response_format" not in args
+        content = args["messages"][0]["content"]
+        assert "## enter_flight_locations" in content and content.count("SHOW COLUMNS") == 5
+        assert "Query #5:" in content and "os-std" not in content
+        assert bank.search(MemoryQuery(5, "locomo", "which?"), usage=MemoryUsage()) == []
+        hits = bank.search(MemoryQuery(6, "locomo", "which?"), usage=MemoryUsage())
+        assert (
+            len(hits) == 1
+            and hits[0].source_positions == (0, 1, 2, 3, 5)
+            and "Owls" not in hits[0].content
+        )
+        assert bank.pending["dbbench-std"] == [] and len(bank.pending["os-std"]) == 1
+        assert bank.top_k == 8
+
+
+def test_input_errors():
+    assert parse_workflows("NONE") == []
+    for text in ["", "not a workflow", "## one\nDescription\nstep 1"]:
+        with pytest.raises(RuntimeError):
+            parse_workflows(text)
+
+
+def test_resume_after_embedding_failure(tmp_path, service, monkeypatch):
+    from tokenizers import Tokenizer, models
+
+    path = tmp_path / "tokenizer.json"
+    Tokenizer(models.WordLevel({"unk": 0}, unk_token="unk")).save(str(path))
+    plan = tmp_path / "manifest.json"
+    events = [
+        dict(kind="session", text="private session", session=1),
+        *[dict(kind="execution", task="dbbench-std", index=i) for i in range(5)],
+        dict(kind="qa", question="next?", qa_id="a"),
+    ]
+    plan.write_text(json.dumps(dict(task="db", seed=1, history=6, events=events)))
+
+    def execute(controller, index, directory, **kwargs):
+        assert kwargs["memory"]("original request") == ""
+        directory.mkdir(exist_ok=True)
+        original = example(index).messages
+        turns = []
+        for i in range(1, len(original), 2):
+            action = original[i]
+            action["tool_calls"][0]["id"] = str(i)
+            reply = dict(finish=False, messages=[dict(**original[i + 1], tool_call_id=str(i))])
+            turns.append(dict(action=action, response=reply))
+        out = directory / f"trace-{index}.json"
+        out.write_text(
+            json.dumps(
+                dict(
+                    initial=dict(messages=original[:1]),
+                    turns=turns,
+                    reward=1,
+                    status="completed",
+                    cli={},
+                )
+            )
+        )
+        return out
+
+    execute = Mock(side_effect=execute)
+    monkeypatch.setattr(runner, "run_episode", execute)
+    fail = True
+
+    def embed(self, texts, usage):
+        if fail:
+            raise RuntimeError("BGE unreachable")
+        usage.add_embedding(7)
+        return [[1, 0]] * len(texts)
+
+    monkeypatch.setattr(AWM, "embed", embed)
+    qa = Mock(return_value=dict(result="answer", exit_code=0, is_error=False))
+    monkeypatch.setattr(runner, "run_claude", qa)
+    root = tmp_path / "run"
+    pause = Event()
+    settings = dict(memory="awm", model="test", tokenizer=path, resume_dir=root, global_pause=pause)
+    with pytest.raises(RuntimeError, match="BGE unreachable"):
+        runner.run_stream(plan, tmp_path, None, **settings)
+    assert pause.is_set() and (root / "workflows/000005.json").exists()
+    pause.clear()
+    fail = False
+    runner.run_stream(plan, tmp_path, None, **settings)
+    item = json.loads((root / "checkpoints/000005.done.json").read_text())
+    assert item["entries"][0]["positions"] == [1, 2, 3, 4, 5]
+    assert execute.call_count == 5 and service.call_count == 1
+    assert "Find maxima" in qa.call_args.kwargs["memory"]
+    assert "private session" not in str(service.call_args)
+    cost = json.loads((root / "cost.json").read_text())["total"]
+    assert cost["memory_llm_tokens"] == 125 and cost["embedding_tokens"] == 14
+    assert cost["actual_writes"] == 1 and cost["update_calls"] == 7
+    assert cost["search_calls"] == 6
+    assert siliconflow.redact("key test-memory") == "key [redacted]"
+
+
+@pytest.mark.parametrize("method", ["everos", "awm"])
+@pytest.mark.parametrize("status,attempts", [(401, 1), (402, 1), (429, 6)])
+def test_memory_llm_global_pause(method, status, attempts, tmp_path, service, monkeypatch):
+    import asyncio
+    import httpx
+    import openai
+    from agentmemorybench.memories.everos.memory import EverOS
+
+    failure = openai.APIStatusError(
+        "provider error",
+        response=httpx.Response(status, request=httpx.Request("POST", "https://example.org")),
+        body=None,
+    )
+    event = example(4)
+    if method == "awm":
+        bank = AWM(None, "local", tmp_path)
+        for i in range(4):
+            bank.update(example(i), usage=MemoryUsage())
+        service.side_effect = failure
+    else:
+        bank = EverOS.__new__(EverOS)
+        bank.clock = [(0, [])] * 5
+        bank.slots = BoundedSemaphore(1)
+        bank.failure = None
+        bank.loop = asyncio.Runner()
+        bank._shutdown = Mock()
+        bank._open = Mock(side_effect=lambda pos: setattr(bank, "failure", None))
+
+        async def create():
+            service()
+            raise failure
+
+        api = SimpleNamespace(create=create)
+        bank._meter(api, llm=True)
+
+        async def write(*args):
+            # A background task can consume an SDK failure.
+            await asyncio.gather(api.create(), return_exceptions=True)
+
+        bank._write = write
+    pause = Event()
+    monkeypatch.setattr(pause, "wait", lambda seconds: False)
+    expected = siliconflow.AccountPaused if status != 429 else openai.APIStatusError
+    with pytest.raises(expected):
+        runner._run_stage(
+            "execution write",
+            bank.update,
+            event,
+            usage=MemoryUsage(),
+            position=4,
+            total_events=5,
+            progress=None,
+            retries=5,
+            global_pause=pause,
+            finish_current=True,
+        )
+    assert pause.is_set() and service.call_count == attempts
+    if method == "everos":
+        bank.loop.close()
+    else:
+        assert len(bank.pending[event.task]) == 4
+        bank.close()

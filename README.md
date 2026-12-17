@@ -526,6 +526,39 @@ Use `stage1` or `stage2` in place of `smoke` to reuse the corresponding
 B012 plans. Outputs go under `/mnt/data/AgentMemoryBench/outputs/qwen38-27b/online/fixed/b4`.
 Rerun the same command to resume.
 
+### B5 online Agent Workflow Memory
+
+Use the B012 environment and local BGE-M3. Supply the induction key at
+the hidden prompt or via `AWM_SILICONFLOW_API_KEY`, separately from the
+judge. The standalone check uses one paid induction request on five synthetic
+SQL trajectories, then retrieves the result for a new query. The standard
+smoke has only two executions per stream and tests the cold start.
+
+```bash
+bash scripts/run_awm.sh check
+bash scripts/run_awm.sh smoke --jobs 1 --judge-jobs 1
+bash scripts/run_awm.sh stage1 --jobs 6 --judge-jobs 3 --memory-jobs 1
+```
+
+Stage 1 and Stage 2 reuse the corresponding frozen B012 plans and write
+under `online/fixed/b5`. Repeat the original command to resume the batch.
+
+This adaptation of [Agent Workflow Memory](https://arxiv.org/abs/2409.07429)
+uses the [Mind2Web online action prompts](agentmemorybench/memories/awm/upstream/SOURCE.md).
+Each stream collects five full-reward execution trajectories per domain
+before asking Qwen3-14B at temperature zero to extract repeated procedures.
+The prompt generalizes web navigation to environment tools, retains the
+flight example and permits NONE. Batches do not overlap. Session and QA
+events pass through update but contribute no tool trajectories.
+
+From the next event onward, QA and execution search all workflows in that
+stream across domains. BGE-M3 embeds names and descriptions. The top eight
+matches supply full steps subject to the shared 16,384-token injection cap.
+Each workflow records its five source positions. Checkpoints retain pending
+examples without flushing short batches at the end. The saved induction
+output in `workflows/` allows embedding retries without repeating a successful
+model call.
+
 ### Freeze a schedule
 
 Run `bash scripts/setup_judge.sh` once to install the pinned LoCoMo-Refined

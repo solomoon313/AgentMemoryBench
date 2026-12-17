@@ -5,6 +5,7 @@ from getpass import getpass
 
 BASE_URL = "https://api.siliconflow.cn/v1"
 MEM0_KEY = "MEM0_SILICONFLOW_API_KEY"
+AWM_KEY = "AWM_SILICONFLOW_API_KEY"
 EVEROS_KEY = "EVEROS_SILICONFLOW_API_KEY"
 
 
@@ -13,7 +14,7 @@ class AccountPaused(RuntimeError):
 
 
 def api_key(role: str) -> str:
-    env = {"Mem0": MEM0_KEY, "EverOS": EVEROS_KEY}.get(role, "SILICONFLOW_API_KEY")
+    env = {"Mem0": MEM0_KEY, "EverOS": EVEROS_KEY, "AWM": AWM_KEY}.get(role, "SILICONFLOW_API_KEY")
     key = os.getenv(env) or getpass(f"{role} SiliconFlow API key (hidden): ")
     if not key.strip():
         raise SystemExit(f"{env} is required.")
@@ -49,7 +50,7 @@ def check_account_error(cause, role):
 
 
 def redact(message: str) -> str:
-    for name in ("SILICONFLOW_API_KEY", MEM0_KEY, EVEROS_KEY, "ANTHROPIC_API_KEY"):
+    for name in ("SILICONFLOW_API_KEY", MEM0_KEY, EVEROS_KEY, AWM_KEY, "ANTHROPIC_API_KEY"):
         if key := os.getenv(name):
             message = message.replace(key, "[redacted]")
     return message

@@ -78,6 +78,12 @@ class RetrievalMemory:
             )
         usage.actual_writes = len(units)
 
+    def checkpoint(self, event: MemoryEvent, usage: MemoryUsage) -> dict:
+        return {"entries": self.entries[-usage.actual_writes:] if usage.actual_writes else []}
+
+    def restore(self, item: dict) -> None:
+        self.entries.extend(item.pop("entries"))
+
     def search(self, query: MemoryQuery, *, usage: MemoryUsage) -> list[MemoryItem]:
         if not self.entries:
             return []
@@ -89,7 +95,7 @@ class RetrievalMemory:
         ]
         ranked.sort(key=lambda pair: pair[0], reverse=True)
         return [
-            MemoryItem(e["content"], (e["position"],), score, e["chunk"])
+            MemoryItem(e["content"], tuple(e.get("positions", (e["position"],))), score, e["chunk"])
             for score, e in ranked[: self.top_k]
         ]
 

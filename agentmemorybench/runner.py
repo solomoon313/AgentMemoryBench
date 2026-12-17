@@ -298,9 +298,7 @@ class _Event:
                 record=self.record, score=self.score, wall_s=time.monotonic() - stream_started
             )
             if isinstance(bank, retrieval.RetrievalMemory):
-                item["entries"] = (
-                    bank.entries[-update.actual_writes :] if update.actual_writes else []
-                )
+                item.update(bank.checkpoint(observation, update))
             path = self.checkpoints / f"{self.position:06d}.done.json"
             path.write_text(json.dumps(item, ensure_ascii=False), encoding="utf-8")
 

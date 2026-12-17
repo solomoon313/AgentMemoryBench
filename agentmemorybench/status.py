@@ -301,7 +301,7 @@ class Monitor:
                 f"Seeds {', '.join(map(str, args.seeds))} · streams {args.jobs} · judge slots {args.judge_jobs}"
                 + (
                     f" · memory LLM slots {args.memory_jobs}"
-                    if {"mem0", "everos"}.intersection(methods)
+                    if {"mem0", "everos", "awm"}.intersection(methods)
                     else ""
                 )
                 + f" · retries {args.retries}",

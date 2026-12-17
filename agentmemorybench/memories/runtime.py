@@ -7,6 +7,7 @@ from hashlib import sha256
 
 from .. import siliconflow
 from . import retrieval
+from .awm import memory as awm
 from .everos import memory as everos
 from .mem0 import memory as mem0
 from .chunk_rag.memory import CHUNK_TOKENS, ChunkRAG
@@ -14,7 +15,7 @@ from .no_memory.memory import NoMemory
 from .streamicl.memory import StreamICL
 
 RETRIEVERS = {"streamicl": StreamICL, "chunk-rag": ChunkRAG}
-MEMORIES = ("none", *RETRIEVERS, "mem0", "everos")
+MEMORIES = ("none", *RETRIEVERS, "mem0", "everos", "awm")
 
 
 def settings_for(memory, tokenizer, memory_tokens, embedding_backend):
@@ -25,7 +26,18 @@ def settings_for(memory, tokenizer, memory_tokens, embedding_backend):
     if not tokenizer or memory_tokens < 1:
         raise ValueError("Retrieval requires --tokenizer and positive --memory-tokens")
     settings = {}
-    if memory == "everos":
+    if memory == "awm":
+        top_k = awm.AWM.top_k
+        settings["awm"] = dict(
+            protocol=awm.PROTOCOL,
+            batch_size=awm.BATCH_SIZE,
+            embedding_key="name_description",
+            model=awm.MODEL,
+            temperature=0,
+            enable_thinking=False,
+            prompt_sha256=sha256(awm.PROMPT.encode()).hexdigest(),
+        )
+    elif memory == "everos":
         if embedding_backend != "local":
             raise ValueError("EverOS requires local BGE-M3")
         top_k = everos.TOP_K
@@ -64,7 +76,10 @@ def settings_for(memory, tokenizer, memory_tokens, embedding_backend):
         embedding_model=retrieval.MODEL,
         embedding_backend=embedding_backend,
         top_k=top_k,
-        write_policy="sessions_and_full_success" if memory == "streamicl" else "all",
+        write_policy={
+            "streamicl": "sessions_and_full_success",
+            "awm": "full_success_execution",
+        }.get(memory, "all"),
         truncation_policy="ranked_whole_items",
         memory_tokens=memory_tokens,
         chunk_tokens=CHUNK_TOKENS if memory == "chunk-rag" else None,
@@ -90,7 +105,11 @@ def open_memory(name, run, completed, encoder, backend, slots, plan, data):
         return closing(mem0.Mem0(run, len(completed), slots, sessions=sessions))
     if backend == "siliconflow":
         os.environ["SILICONFLOW_API_KEY"] = siliconflow.api_key("Embedding")
-    bank = RETRIEVERS[name](encoder, backend)
+    bank = (
+        awm.AWM(encoder, backend, run, slots)
+        if name == "awm"
+        else RETRIEVERS[name](encoder, backend)
+    )
     for item in completed:
-        bank.entries.extend(item.pop("entries"))
-    return nullcontext(bank)
+        bank.restore(item)
+    return closing(bank) if name == "awm" else nullcontext(bank)
