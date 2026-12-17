@@ -10,7 +10,7 @@ from ..retrieval import history_text
 from . import REVISION
 
 MODEL = "Qwen/Qwen3-14B"
-PROTOCOL = "ace-online-no-gt-v1"
+PROTOCOL = "ace-online-no-gt-v2"
 
 
 class ACE:
@@ -54,6 +54,29 @@ class ACE:
             return []
         return [MemoryItem(self.state["text"], tuple(self.state["positions"]))]
 
+    def _visible_bullets(self, event):
+        """Packing takes a prefix of the single book. Exclude a cut-off last bullet."""
+        if event.kind == "session" or not event.injected_chars:
+            return {}
+        book = self.state["text"]
+        bullets = {}
+        current = None
+        offset = 0
+        # A bullet can span multiple lines, including a code example.
+        for line in book.splitlines(keepends=True):
+            if bullet := self.utils.parse_playbook_line(line):
+                current = bullet["id"]
+                bullets[current] = ""
+            elif line.startswith("##"):
+                current = None
+            if current and line.strip():
+                if offset + len(line.rstrip()) > event.injected_chars:
+                    del bullets[current]
+                    break
+                bullets[current] += line
+            offset += len(line)
+        return bullets
+
     def _call(self, operation, usage, **kwargs):
         from openai import APIStatusError
 
@@ -90,6 +113,7 @@ class ACE:
             if not usage.llm_calls:
                 usage.llm_calls, usage.llm_input_tokens, usage.llm_output_tokens = cached["usage"]
         else:
+            visible = self._visible_bullets(event)
             (reflection, tags), _ = self._call(
                 self.reflector.reflect,
                 usage,
@@ -98,7 +122,7 @@ class ACE:
                 predicted_answer=predicted or "Not provided",
                 ground_truth=None,
                 environment_feedback=feedback,
-                bullets_used=self.state["text"],
+                bullets_used="".join(visible.values()),
                 call_id=f"reflect_{i}",
             )
             try:
@@ -107,9 +131,21 @@ class ACE:
                 raise RuntimeError("ACE Reflector returned invalid JSON") from exc
             if not isinstance(data, dict) or not isinstance(data.get("bullet_tags"), list):
                 raise RuntimeError("ACE Reflector response lacks bullet_tags")
+            # Never credit IDs copied from examples, omitted by the budget or invented.
+            tags = [
+                tag
+                for tag in tags
+                if isinstance(tag, dict)
+                and isinstance(bullet_id := tag.get("id") or tag.get("bullet"), str)
+                and bullet_id in visible
+            ]
+            if data["bullet_tags"] != tags:
+                data["bullet_tags"] = tags
+                reflection = json.dumps(data, ensure_ascii=False)
             cached = dict(
                 reflection=reflection,
                 tags=tags,
+                visible_ids=list(visible),
                 usage=[usage.llm_calls, usage.llm_input_tokens, usage.llm_output_tokens],
             )
             reflection_path.write_text(json.dumps(cached, ensure_ascii=False), encoding="utf8")

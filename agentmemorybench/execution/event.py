@@ -184,7 +184,12 @@ class Event:
 
     def commit(self, bank, stream_started):
         observation = MemoryEvent(
-            self.position, self.task, self.kind, self.messages, feedback=self.record.get("reward")
+            self.position,
+            self.task,
+            self.kind,
+            self.messages,
+            feedback=self.record.get("reward"),
+            injected_chars=self.record.get("injected_chars", 0),
         )
         update = MemoryUsage()
         before = time.monotonic()

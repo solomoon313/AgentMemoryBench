@@ -2,6 +2,7 @@
 
 import json
 from contextlib import closing
+from dataclasses import replace
 from threading import BoundedSemaphore
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -99,6 +100,8 @@ def test_same_pipeline(adapter):
                 ]
             )
             usage = MemoryUsage()
+            if e.kind != "session":
+                e = replace(e, injected_chars=len(bank.state["text"]))
             bank.update(e, usage=usage)
             assert (
                 usage.llm_calls == 2
@@ -151,6 +154,9 @@ def test_resume_curator(adapter, monkeypatch):
     responses.append(NOOP)
     runner.run_stream(plan, ctx.run, None, **opts)
     assert len(calls) == 5 and answer.call_count == 1
+    audit = json.loads((root / "playbook/000001.reflection.json").read_text())
+    assert audit["visible_ids"] == ["misc-00001"]
+    assert calls[3] == calls[4]
     cost = json.loads((root / "cost.json").read_text())["total"]
     assert cost["memory_llm_calls"] == 4 and cost["embedding_calls"] == 0
     assert cost["memory_llm_tokens"] == 68 and cost["actual_writes"] == 1
@@ -174,3 +180,54 @@ def test_auth(adapter):
             usage=MemoryUsage(),
         )
     assert len(calls) == 1 and ctx.slots.acquire(False)
+
+
+@pytest.mark.parametrize("kind", ["session", "qa", "execution"])
+def test_only_fully_injected_bullets_can_receive_credit(adapter, kind):
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    from agentmemorybench.memories.budget import pack_memory
+
+    ctx, calls, responses = adapter
+    tokenizer = Tokenizer(models.WordLevel({"unk": 0}, unk_token="unk"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    book = (
+        "## OTHERS\n"
+        "[misc-00001] helpful=0 harmful=0 :: VISIBLE\n"
+        "[misc-00002] helpful=0 harmful=0 :: PARTIAL\n"
+        + "example " * 16500
+        + "\n[misc-00003] helpful=0 harmful=0 :: HIDDEN"
+    )
+    with closing(ACE(ctx)) as bank:
+        bank.state = dict(text=book, next_id=4, positions=[0])
+        record = {}
+        if kind != "session":
+            items = bank.search(MemoryQuery(1, "locomo", "question"), usage=MemoryUsage())
+            prompt = pack_memory(items, tokenizer, 16384, record)
+            assert "PARTIAL" in prompt and "HIDDEN" not in prompt
+            assert len(prompt) == record["injected_chars"]
+        event = MemoryEvent(
+            1,
+            "locomo" if kind != "execution" else "os-std",
+            kind,
+            [dict(role="user", content="question")],
+            injected_chars=record.get("injected_chars", 0),
+        )
+        tags = [
+            dict(id="misc-00001", tag="helpful"),
+            dict(id="misc-00002", tag="harmful"),
+            dict(bullet="misc-00003", tag="helpful"),
+            dict(id="invented", tag="harmful"),
+        ]
+        responses.extend([dict(bullet_tags=tags), NOOP])
+        bank.update(event, usage=MemoryUsage())
+        assert len(calls) == 2
+        assert ("VISIBLE" in calls[0]) == (kind != "session")
+        assert "PARTIAL" not in calls[0] and "HIDDEN" not in calls[0]
+        assert "HIDDEN" in calls[1] and "invented" not in calls[1]
+        audit = json.loads((ctx.run / "playbook/000001.reflection.json").read_text())
+        assert audit["tags"] == ([] if kind == "session" else tags[:1])
+        assert audit["visible_ids"] == ([] if kind == "session" else ["misc-00001"])
+        assert bank.state["text"] == (
+            book if kind == "session" else book.replace("helpful=0", "helpful=1", 1)
+        )

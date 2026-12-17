@@ -17,10 +17,16 @@ embedding-based bullet analyzer is disabled.
   playbook in section order subject to the same token cap as other methods.
   Its response format and tool budget remain unchanged.
 - Every event runs Reflector then Curator once. Reflector sees the visible
-  interaction, available prediction, scalar feedback and the current playbook.
+  interaction, available prediction, scalar feedback and complete bullets
+  within the exact prefix injected at generation time.
   Missing predictions and feedback are marked unavailable. No reference
   answers or private judge explanations are passed. The generator does not
-  report bullet IDs, so the Reflector sees the full book as candidate context.
+  report bullet IDs. Visibility establishes eligibility, not actual use.
+- Protocol v2 saves the injected character count with the event and the eligible
+  IDs in the reflection file. A clipped bullet is excluded. Session events
+  have no eligible IDs. Tags outside the eligible set are removed before
+  updating counters and passing the reflection to Curator. Curator still
+  receives the full playbook, including entries outside the injection budget.
 - Use the upstream no-ground-truth prompts, update bullet counts, call
   Curator.propose_operations and apply_curator_operations. A valid empty
   proposal is allowed. A malformed proposal triggers the shared retry policy.

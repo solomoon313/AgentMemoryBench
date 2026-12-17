@@ -33,6 +33,7 @@ def pack_memory(items: list[MemoryItem], encoder, budget: int, record: dict) -> 
         retrieved_tokens=raw,
         injected_items=count,
         injected_tokens=used,
+        injected_chars=len(payload),
         truncated_tokens=raw - used if raw is not None else None,
         truncated=partial or count < len(items),
         read_positions=[p for item in items[:count] for p in item.source_positions],

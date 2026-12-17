@@ -583,6 +583,10 @@ bash scripts/run_ace.sh smoke --jobs 1 --judge-jobs 1 --memory-jobs 1
 ```
 
 Session, QA and execution each run Reflector and Curator in order.
+In ACE v2, only fully injected bullets can receive helpful/harmful credit.
+Sessions carry no such credit. Inspect `visible_ids` and `tags` in each
+`playbook/*.reflection.json` to audit attribution. Curator sees the full book.
+Use a fresh output directory for v2 if you have v1 runs.
 One playbook per stream is injected before QA and execution. No embedding
 or reranker service is needed. The tokenizer enforces the common 16,384
 token cap. Stage runs use B012 plans. B7 results live under

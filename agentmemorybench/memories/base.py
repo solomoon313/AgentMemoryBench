@@ -70,6 +70,8 @@ class MemoryEvent:
     kind: Literal["session", "qa", "execution"]
     messages: list[dict[str, Any]]
     feedback: float | None = None
+    # Length of the final memory payload sent to the agent (Python characters).
+    injected_chars: int = 0
 
 
 class Memory(Protocol):

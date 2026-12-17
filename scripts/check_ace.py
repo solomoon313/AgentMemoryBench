@@ -2,6 +2,7 @@
 
 import os
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -69,6 +70,12 @@ def main():
         with closing(ACE(ctx)) as bank:
             for event in events:
                 usage = MemoryUsage()
+                if event.kind != "session":
+                    items = bank.search(
+                        MemoryQuery(event.position, event.task, event.messages[0]["content"]),
+                        usage=MemoryUsage(),
+                    )
+                    event = replace(event, injected_chars=len(items[0].content) if items else 0)
                 bank.update(event, usage=usage)
                 print(event.kind, usage)
                 if usage.llm_calls != 2:
