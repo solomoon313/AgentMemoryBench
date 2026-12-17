@@ -162,7 +162,7 @@ class _Event:
         )
         path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
 
-    def answer(self, recall, config, grade, answers):
+    def answer(self, recall, config, grade, answers, run):
         question = self.event["question"]
         qid = self.event["qa_id"]
         pending = (
@@ -173,10 +173,18 @@ class _Event:
             self.cli = self.record["cli"]
             print(f"Restored prediction: {qid}", flush=True)
         else:
-            context = self.stage("QA search", recall, question)
+            memory = self.stage("QA search", recall, question) if recall else ""
 
             def answer_qa():
-                result = run_claude(None, question=question, memory=context, **config)
+                context = {}
+                result = run_claude(
+                    None, question=question, memory=memory, context=context, **config
+                )
+                path = run / "traces" / "qa" / f"{self.position:06d}-{time.time_ns()}.json"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                trace = dict(qa_id=qid, position=self.position, context=context, cli=result)
+                path.write_text(json.dumps(trace, ensure_ascii=False, indent=2), encoding="utf8")
+                self.record["trace"] = path.relative_to(run).as_posix()
                 check_result(result)
                 return result
 
@@ -208,7 +216,7 @@ class _Event:
                 logged = trace["memory_search"]
                 self.record.update(logged["record"])
                 self.search = MemoryUsage(**logged["search"])
-            else:
+            elif recall:
                 # Pre-refactor traces have no search accounting. Reconstruct only the
                 # provenance, keeping the unavailable original latency unknown.
                 self.stage("Recover search", recall, trace["initial"]["messages"][-1]["content"])
@@ -224,8 +232,8 @@ class _Event:
                 index,
                 run / "traces",
                 task=self.task,
-                memory=recall,
-                memory_trace=dict(record=self.record, search=vars(self.search)),
+                memory=recall or "",
+                memory_trace=dict(record=self.record, search=vars(self.search)) if recall else None,
                 **config,
             )
             trace = json.loads(path.read_text(encoding="utf-8"))
@@ -268,7 +276,7 @@ class _Event:
                 print(json.dumps(prediction, ensure_ascii=False), file=answers, flush=True)
             return
         if self.kind == "qa":
-            self.answer(recall, config, grade, answers)
+            self.answer(recall, config, grade, answers, run)
         elif self.kind == "execution":
             self.execute(recall, config, controller, run, recover_trace=self.checkpoints and first)
         else:
@@ -411,9 +419,14 @@ def run_stream(
             )
             current = _Event(position, event, checkpoints, stage)
             recall = partial(current.recall, bank=bank, encoder=encoder, budget=memory_tokens)
+            skills_dir = getattr(bank, "skills_dir", None)
+            if skills_dir is not None:
+                recall = None
             current.prepare(
                 recall,
-                config,
+                {**config, "skills_dir": skills_dir}
+                if skills_dir is not None and current.kind == "execution"
+                else config,
                 controller,
                 run,
                 grade,

@@ -7,6 +7,8 @@ from pathlib import Path
 
 def reconstruct(path, tokenizer):
     trace = json.loads(path.read_bytes())
+    if "user_prompt" in trace.get("context", {}):
+        return trace["context"]["user_prompt"]
     checkpoints = path.parent.parent / "checkpoints"
     record = trace.get("memory_search", {}).get("record")
     if record is None:

@@ -208,6 +208,9 @@ def test_worker_episode(api, monkeypatch, tmp_path, task, tool, key, value, stat
     path = run_episode(controller, 0, tmp_path, task=task, model="local-model", memory=recall)
     assert queries == ["Live question"]
     trace = json.loads(path.read_text(encoding="utf-8"))
+    assert trace["context"]["injected_memory"] == "prior context"
+    assert trace["context"]["user_prompt"].endswith("Live question")
+    assert "prior context" not in str(trace["initial"])
     assert trace["status"] == status and trace["index"] == "0"
     assert requests[2][3] == {"name": task, "index": "0"}
     assert len(trace["turns"]) == (2 if task == "kg-std" else 1)
@@ -482,3 +485,66 @@ def test_invalid_cli_json_retries_before_grading(monkeypatch, tmp_path):
     )
     run = run_stream(plan, tmp_path, None, model="test", memory="none", retries=1)
     assert json.loads((run / "predictions.jsonl").read_text())["predicted_answer"] == "ok"
+
+
+def test_native_skills(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://localhost")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    skills = tmp_path / "skills"
+    for name in ("used", "unused"):
+        (skills / name).mkdir(parents=True)
+        (skills / name / "SKILL.md").write_text(
+            f"---\ndescription: {name} desc\n---\nsource {name}"
+        )
+    loaded = "Base directory for this skill: /tmp/used\n\nExpanded instructions"
+
+    def cli(command, *, cwd, input, **kwargs):
+        assert "--bare" not in command and "--disable-slash-commands" not in command
+        assert command[command.index("--tools") + 1] == "Skill"
+        assert input == "question"
+        assert (cwd / ".claude/skills/used/SKILL.md").exists()
+        events = [
+            dict(type="system", subtype="init", skills=["used", "unused"]),
+            dict(
+                type="assistant",
+                message=dict(
+                    content=[
+                        dict(type="tool_use", name="Skill", id="one", input=dict(skill="used"))
+                    ]
+                ),
+            ),
+            dict(
+                type="user",
+                message=dict(
+                    content=[
+                        dict(type="tool_result", tool_use_id="one", content="Launching skill: used")
+                    ]
+                ),
+            ),
+            dict(
+                type="user",
+                isSynthetic=True,
+                message=dict(content=[dict(type="text", text=loaded)]),
+            ),
+            dict(type="result", subtype="success", result="done", is_error=False),
+        ]
+        return subprocess.CompletedProcess(command, 0, stdout="\n".join(map(json.dumps, events)))
+
+    monkeypatch.setattr(subprocess, "run", cli)
+    context = {}
+    run_claude(
+        None,
+        model="test",
+        effort="medium",
+        executable="claude",
+        timeout=10,
+        question="question",
+        skills_dir=skills,
+        context=context,
+    )
+    assert context["injected_memory"] == ""
+    log = context["skills"]
+    assert sorted(log["available"]) == sorted(log["workspace"]) == ["unused", "used"]
+    assert log["events"][-1] == dict(type="loaded", text=loaded)
+    assert "unused" not in str(log["events"])
+    assert log["workspace"]["used"] == "description: used desc"

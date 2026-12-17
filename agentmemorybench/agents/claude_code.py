@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import time
 from collections.abc import Callable
@@ -52,12 +53,16 @@ def run_claude(
     timeout: float,
     memory: str = "",
     question: str = "",
+    context: dict | None = None,
+    skills_dir: Path | None = None,
 ) -> dict:
     if not os.environ.get("ANTHROPIC_BASE_URL") or not os.environ.get("ANTHROPIC_API_KEY"):
         raise ValueError("Set ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY for the model gateway")
     system, prompt = build_prompts(
         session.messages if session is not None else None, question, memory
     )
+    if context is not None:
+        context.update(system_prompt=system, user_prompt=prompt, injected_memory=memory)
     tools = serve_tools(session) if session else nullcontext()
     with TemporaryDirectory(prefix="amb-") as tmp, tools as url:
         root = Path(tmp)
@@ -66,10 +71,23 @@ def run_claude(
         config = root / "mcp.json"
         servers = {"amb": {"type": "http", "url": url}} if session else {}
         config.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
-        permissions = []
+        allowed = []
         if session:
-            allowed = ",".join("mcp__amb__" + t["function"]["name"] for t in session.tools)
-            permissions = ["--allowedTools", allowed]
+            allowed.extend("mcp__amb__" + t["function"]["name"] for t in session.tools)
+        native = skills_dir is not None
+        if native:
+            folder = workspace / ".claude" / "skills"
+            shutil.copytree(skills_dir, folder)
+            allowed.append("Skill")
+            if context is not None:
+                headers = {}
+                for path in sorted(folder.glob("*/SKILL.md")):
+                    text = path.read_text(encoding="utf8")
+                    headers[path.parent.name] = (
+                        text[4:].partition("\n---")[0] if text.startswith("---\n") else ""
+                    )
+                context["skills"] = dict(workspace=headers, available=[], events=[])
+        permissions = ["--allowedTools", ",".join(allowed)] if allowed else []
         keys = (
             "PATH HOME USERPROFILE SYSTEMROOT TEMP TMP TMPDIR ANTHROPIC_BASE_URL ANTHROPIC_API_KEY"
         )
@@ -86,13 +104,17 @@ def run_claude(
             [
                 executable,
                 "-p",
-                "--bare",
+                *(
+                    ["--setting-sources", "project"]
+                    if native
+                    else ["--bare", "--disable-slash-commands"]
+                ),
                 "--model",
                 model,
                 "--effort",
                 effort,
                 "--tools",
-                "",
+                "Skill" if native else "",
                 *permissions,
                 "--permission-mode",
                 "dontAsk",
@@ -100,7 +122,6 @@ def run_claude(
                 "--mcp-config",
                 str(config),
                 "--no-session-persistence",
-                "--disable-slash-commands",
                 "--system-prompt",
                 system,
                 "--output-format",
@@ -119,32 +140,7 @@ def run_claude(
             "exit_code": result.returncode,
             "agent_elapsed_s": round(time.monotonic() - started, 6),
         }
-        # Only LF delimits stream-json records. U+2028, U+2029 and U+0085
-        # can occur unescaped inside JSON strings.
-        for number, line in enumerate(result.stdout.split("\n"), 1):
-            if not line.strip():
-                continue
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError as exc:
-                raise RuntimeError(
-                    f"Invalid Claude Code stream-json event {number} "
-                    f"(exit={result.returncode}, length={len(line)}): {exc}"
-                ) from exc
-            if event["type"] == "system" and event.get("subtype") == "init":
-                for key in ("claude_code_version", "model", "tools", "mcp_servers"):
-                    summary[key] = event.get(key)
-            elif event["type"] == "result":
-                for key in (
-                    "subtype",
-                    "is_error",
-                    "result",
-                    "num_turns",
-                    "usage",
-                    "modelUsage",
-                    "permission_denials",
-                ):
-                    summary[key] = event.get(key)
+        parse_stream(result.stdout, summary, result.returncode, context)
         if "subtype" not in summary:
             detail = result.stderr.replace(env["ANTHROPIC_API_KEY"], "[redacted]")
             raise RuntimeError(
@@ -154,6 +150,52 @@ def run_claude(
             detail = summary.get("result") or result.stderr or "No error details returned"
             summary["result"] = detail.replace(env["ANTHROPIC_API_KEY"], "[redacted]")
         return summary
+
+
+def parse_stream(stdout, summary, exit_code, context):
+    skills = context.get("skills") if context is not None else None
+    skill_ids = set()
+    # Only LF delimits stream-json records. U+2028, U+2029 and U+0085
+    # can occur unescaped inside JSON strings.
+    for number, line in enumerate(stdout.split("\n"), 1):
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(
+                f"Invalid Claude Code stream-json event {number} "
+                f"(exit={exit_code}, length={len(line)}): {exc}"
+            ) from exc
+        if event["type"] == "system" and event.get("subtype") == "init":
+            if skills is not None:
+                skills["available"] = event.get("skills", [])
+            for key in ("claude_code_version", "model", "tools", "mcp_servers"):
+                summary[key] = event.get(key)
+        elif skills is not None and event["type"] in ("assistant", "user"):
+            for block in event["message"]["content"]:
+                if block["type"] == "tool_use" and block["name"] == "Skill":
+                    skill_ids.add(block["id"])
+                    skills["events"].append(block)
+                elif block["type"] == "tool_result" and block["tool_use_id"] in skill_ids:
+                    skills["events"].append(block)
+                elif (
+                    event.get("isSynthetic")
+                    and block["type"] == "text"
+                    and block["text"].startswith("Base directory for this skill:")
+                ):
+                    skills["events"].append(dict(type="loaded", text=block["text"]))
+        elif event["type"] == "result":
+            for key in (
+                "subtype",
+                "is_error",
+                "result",
+                "num_turns",
+                "usage",
+                "modelUsage",
+                "permission_denials",
+            ):
+                summary[key] = event.get(key)
 
 
 def check_result(result: dict) -> None:
@@ -176,6 +218,7 @@ def run_episode(
     timeout: float = 600,
     memory: str | Callable[[str], str] = "",
     memory_trace: dict | None = None,
+    skills_dir: Path | None = None,
 ) -> Path:
     if task not in controller.list_workers():
         raise ValueError(f"{task} is not registered at {controller.base_url}")
@@ -204,6 +247,8 @@ def run_episode(
                     executable=executable,
                     timeout=timeout,
                     memory=recalled,
+                    context=trace.setdefault("context", {}),
+                    skills_dir=skills_dir,
                 )
             except (subprocess.TimeoutExpired, RuntimeError) as error:
                 if not session.closed:

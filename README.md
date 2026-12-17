@@ -589,8 +589,31 @@ write to `online/fixed/b8`.
 
 ### Inspect a recalled prompt
 
+New execution traces stay at `traces/<task>-<index>-<timestamp>.json`.
+QA traces live at `traces/qa/<position>-<timestamp>.json`. Follow the
+`trace` field in each event to find the attempt used for scoring.
+`context.system_prompt` and `context.user_prompt` are the inputs supplied
+to Claude Code. `context.injected_memory` contains exactly the recalled
+text after the shared budget is applied. Keep traces private because
+they can contain personal history and tool output.
+
+For a native skill bank, expose a stream-specific `skills_dir` containing
+skill directories. The runner skips retrieval and copies the directory
+into the isolated execution workspace under `.claude/skills`. Only the
+native Skill tool and the environment MCP tools are enabled. QA keeps
+the one-turn protocol with skills disabled. Ordinary retrieval methods
+retain the original bare CLI mode.
+
+`context.skills.workspace` records project skill headers and `available`
+lists CLI-discovered names, including built-ins. The ordered `events`
+include Skill requests, corresponding tool results and `loaded` text
+when the CLI emits a synthetic skill body. A listed name or a launch
+receipt alone does not establish body delivery. These records capture
+CLI events, not a full provider request or evidence of model reasoning.
+
 Run `python -m scripts.show_prompt /path/to/run/traces/episode.json` from the
-checkout to reconstruct StreamICL or Chunk-RAG user input for Claude Code.
+checkout to print the saved user input. Older StreamICL and Chunk-RAG
+traces support reconstruction from checkpoints.
 The worker's initial messages stay unchanged. The command joins injected
 items in rank order from the original checkpoints. If the first item was
 split, supply `--tokenizer PATH` when the original tokenizer has moved.

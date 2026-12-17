@@ -146,7 +146,8 @@ def test_embedding_outage_resumes_after_grade(tokenizer, tmp_path, monkeypatch, 
         usage.add_embedding(5)
         return [[1]] * len(texts)
 
-    def answer(session, *, memory, **kwargs):
+    def answer(session, *, memory, context, **kwargs):
+        context["injected_memory"] = memory
         calls.append(memory)
         return dict(result="guess", exit_code=0, is_error=False)
 
@@ -178,6 +179,11 @@ def test_embedding_outage_resumes_after_grade(tokenizer, tmp_path, monkeypatch, 
     assert "private-test-key" not in (run / "manifest.json").read_text()
     records = list(map(json.loads, (run / "events.jsonl").read_text().splitlines()))
     assert [r["read_positions"] for r in records] == [[], [0], [0, 1]]
+    for r, expected in zip(records[1:], calls, strict=True):
+        trace = json.loads((run / r["trace"]).read_text(encoding="utf8"))
+        assert trace["context"]["injected_memory"] == expected
+        assert "secret-reference" not in str(trace)
+    assert len(list((run / "traces" / "qa").glob("*.json"))) == 2
     total = json.loads((run / "cost.json").read_text())["total"]
     assert total["embedding_tokens"] == 25 and total["actual_writes"] == 3
     assert total["judge_calls"] == 2 and total["memory_llm_tokens"] == 0

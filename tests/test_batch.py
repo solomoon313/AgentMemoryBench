@@ -91,7 +91,7 @@ def test_retry_pending_grading_and_rebuild_logs(tmp_path, monkeypatch):
     def execute(controller, index, directory, **kwargs):
         calls.append(index)
         kwargs["memory"]("request")
-        directory.mkdir()
+        directory.mkdir(exist_ok=True)
         path = directory / "trace.json"
         initial = dict(messages=[dict(role="user", content="request")])
         path.write_text(json.dumps(dict(initial=initial, turns=[], reward=0, cli=cli)))

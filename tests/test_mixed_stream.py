@@ -158,7 +158,7 @@ def test_stream_boundaries(tmp_path, monkeypatch):
         previous = (directory.parent / "events.jsonl").read_text().splitlines()
         assert json.loads(previous[-1])["reward"] == 0
         inputs.append(kwargs["memory"]("Count rows"))
-        directory.mkdir()
+        directory.mkdir(exist_ok=True)
         path = directory / "db.json"
         initial = {"messages": [{"role": "user", "content": "Count rows"}]}
         action = {"role": "assistant", "content": "42"}
