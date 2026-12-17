@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import siliconflow
 from .agents.claude_code import check_result, run_claude, run_episode
-from .checkpoints import load_completed, terminal_trace
+from .checkpoints import load_completed, terminal_trace, worker_turns, original_request
 from .environments import Controller
 from .environments.controller import DEFAULT_URL
 from .environments.locomo import PUBLIC
@@ -176,13 +176,11 @@ class _Event:
             memory = self.stage("QA search", recall, question) if recall else ""
 
             def answer_qa():
-                context = {}
-                result = run_claude(
-                    None, question=question, memory=memory, context=context, **config
-                )
+                trace = dict(qa_id=qid, position=self.position)
+                result = run_claude(None, question=question, memory=memory, trace=trace, **config)
                 path = run / "traces" / "qa" / f"{self.position:06d}-{time.time_ns()}.json"
                 path.parent.mkdir(parents=True, exist_ok=True)
-                trace = dict(qa_id=qid, position=self.position, context=context, cli=result)
+                trace["cli"] = result
                 path.write_text(json.dumps(trace, ensure_ascii=False, indent=2), encoding="utf8")
                 self.record["trace"] = path.relative_to(run).as_posix()
                 check_result(result)
@@ -219,7 +217,7 @@ class _Event:
             elif recall:
                 # Pre-refactor traces have no search accounting. Reconstruct only the
                 # provenance, keeping the unavailable original latency unknown.
-                self.stage("Recover search", recall, trace["initial"]["messages"][-1]["content"])
+                self.stage("Recover search", recall, original_request(trace)["content"])
                 self.record["search_elapsed_s"] = None
             self.record["restored_terminal_trace"] = True
             if "error" in trace:
@@ -237,6 +235,7 @@ class _Event:
                 **config,
             )
             trace = json.loads(path.read_text(encoding="utf-8"))
+        turns = worker_turns(trace)
         self.cli = trace["cli"]
         self.record.update(
             task=self.task,
@@ -244,10 +243,10 @@ class _Event:
             trace=path.relative_to(run).as_posix(),
             status=trace.get("status"),
             reward=trace["reward"],
-            actions=len(trace["turns"]),
+            actions=len(turns),
         )
-        self.messages = [trace["initial"]["messages"][-1]]
-        for step, turn in enumerate(trace["turns"], 1):
+        self.messages = [original_request(trace)]
+        for step, turn in enumerate(turns, 1):
             if "response" not in turn:
                 self.record.setdefault("missing_response_steps", []).append(step)
                 continue

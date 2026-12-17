@@ -594,10 +594,11 @@ write to `online/fixed/b8`.
 New execution traces stay at `traces/<task>-<index>-<timestamp>.json`.
 QA traces live at `traces/qa/<position>-<timestamp>.json`. Follow the
 `trace` field in each event to find the attempt used for scoring.
-`context.system_prompt` and `context.user_prompt` are the inputs supplied
-to Claude Code. `context.injected_memory` contains exactly the recalled
-text after the shared budget is applied. Keep traces private because
-they can contain personal history and tool output.
+`initial.messages` contains the system prompt and the first user prompt
+passed to Claude Code, including the injected memory and any KG example.
+`initial.request_start` is the character offset of the original task in
+that user message. Only the task goes back into the memory update.
+Keep traces private because they can contain personal history and tool output.
 
 For a native skill bank, expose a stream-specific `skills_dir` containing
 skill directories. The runner skips retrieval and copies the directory
@@ -606,17 +607,22 @@ native Skill tool and the environment MCP tools are enabled. QA keeps
 the one-turn protocol with skills disabled. Ordinary retrieval methods
 retain the original bare CLI mode.
 
-`context.skills.workspace` records project skill headers and `available`
-lists CLI-discovered names, including built-ins. The ordered `events`
-include Skill requests, corresponding tool results and `loaded` text
-when the CLI emits a synthetic skill body. A listed name or a launch
-receipt alone does not establish body delivery. These records capture
-CLI events, not a full provider request or evidence of model reasoning.
+`initial.skills` records workspace skill headers. `cli.skills` lists
+CLI-discovered names, including built-ins. A native Skill invocation appears
+in `turns` with `source: "skill"`. Its response messages contain the tool
+receipt and, when emitted by the CLI, the synthetic user message carrying
+the skill body. Only worker turns count toward environment steps and reward.
+
+These are application traces. The CLI may add reminders and rewrite tool
+schemas or observations. For GRPO, capture the rendered model inputs,
+sampled tokens, policy log probabilities and loss masks at rollout time.
+Keep injected context, skill bodies, tool observations and grader data
+out of the policy loss.
 
 Run `python -m scripts.show_prompt /path/to/run/traces/episode.json` from the
 checkout to print the saved user input. Older StreamICL and Chunk-RAG
 traces support reconstruction from checkpoints.
-The worker's initial messages stay unchanged. The command joins injected
+For those traces the command joins injected
 items in rank order from the original checkpoints. If the first item was
 split, supply `--tokenizer PATH` when the original tokenizer has moved.
 The result excludes the separate system prompt and CLI-added messages.

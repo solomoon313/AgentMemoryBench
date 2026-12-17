@@ -146,8 +146,8 @@ def test_embedding_outage_resumes_after_grade(tokenizer, tmp_path, monkeypatch, 
         usage.add_embedding(5)
         return [[1]] * len(texts)
 
-    def answer(session, *, memory, context, **kwargs):
-        context["injected_memory"] = memory
+    def answer(session, *, memory, trace, **kwargs):
+        trace["initial"] = dict(messages=[dict(role="user", content=memory)])
         calls.append(memory)
         return dict(result="guess", exit_code=0, is_error=False)
 
@@ -181,7 +181,7 @@ def test_embedding_outage_resumes_after_grade(tokenizer, tmp_path, monkeypatch, 
     assert [r["read_positions"] for r in records] == [[], [0], [0, 1]]
     for r, expected in zip(records[1:], calls, strict=True):
         trace = json.loads((run / r["trace"]).read_text(encoding="utf8"))
-        assert trace["context"]["injected_memory"] == expected
+        assert trace["initial"]["messages"][0]["content"] == expected
         assert "secret-reference" not in str(trace)
     assert len(list((run / "traces" / "qa").glob("*.json"))) == 2
     total = json.loads((run / "cost.json").read_text())["total"]
@@ -217,7 +217,7 @@ def test_resume_terminal_trace_before_memory_update(tokenizer, tmp_path, monkeyp
         return dict(role="assistant", tool_calls=[dict(function=dict(name=name, arguments="{}"))])
 
     trace = dict(
-        initial=dict(messages=[dict(role="user", content="task")]),
+        initial=dict(messages=[dict(role="user", content="old memory task")], request_start=11),
         model="test",
         task=task,
         index=53,
@@ -225,6 +225,11 @@ def test_resume_terminal_trace_before_memory_update(tokenizer, tmp_path, monkeyp
         cli=dict(result="Done"),
         turns=[
             dict(action=action("unanswered")),
+            dict(
+                source="skill",
+                action=action("Skill"),
+                response=dict(messages=[dict(role="user", content="skill text")]),
+            ),
             dict(
                 action=action("last"), response=dict(status="completed", reward=reward, finish=True)
             ),
@@ -238,8 +243,11 @@ def test_resume_terminal_trace_before_memory_update(tokenizer, tmp_path, monkeyp
     record = saved["record"]
     assert record["restored_terminal_trace"] and record["missing_response_steps"] == [1]
     assert record["reward"] == reward and record["read_positions"] == [0]
+    assert record["actions"] == 2
     assert len(saved["entries"]) == reward
     if reward:
+        assert "old memory" not in saved["entries"][0]["content"]
+        assert "Skill" not in saved["entries"][0]["content"]
         assert "unanswered" not in saved["entries"][0]["content"]
         assert "last" in saved["entries"][0]["content"]
 

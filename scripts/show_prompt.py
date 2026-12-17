@@ -7,6 +7,8 @@ from pathlib import Path
 
 def reconstruct(path, tokenizer):
     trace = json.loads(path.read_bytes())
+    if "request_start" in trace.get("initial", {}):
+        return trace["initial"]["messages"][1]["content"]
     if "user_prompt" in trace.get("context", {}):
         return trace["context"]["user_prompt"]
     checkpoints = path.parent.parent / "checkpoints"

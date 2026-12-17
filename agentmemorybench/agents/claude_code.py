@@ -53,7 +53,7 @@ def run_claude(
     timeout: float,
     memory: str = "",
     question: str = "",
-    context: dict | None = None,
+    trace: dict | None = None,
     skills_dir: Path | None = None,
 ) -> dict:
     if not os.environ.get("ANTHROPIC_BASE_URL") or not os.environ.get("ANTHROPIC_API_KEY"):
@@ -61,8 +61,13 @@ def run_claude(
     system, prompt = build_prompts(
         session.messages if session is not None else None, question, memory
     )
-    if context is not None:
-        context.update(system_prompt=system, user_prompt=prompt, injected_memory=memory)
+    if trace is not None:
+        request = session.messages[-1]["content"] if session is not None else question
+        trace["initial"] = dict(
+            messages=[dict(role="system", content=system), dict(role="user", content=prompt)],
+            tools=session.tools if session is not None else [],
+            request_start=len(prompt) - len(request),
+        )
     tools = serve_tools(session) if session else nullcontext()
     with TemporaryDirectory(prefix="amb-") as tmp, tools as url:
         root = Path(tmp)
@@ -79,14 +84,14 @@ def run_claude(
             folder = workspace / ".claude" / "skills"
             shutil.copytree(skills_dir, folder)
             allowed.append("Skill")
-            if context is not None:
+            if trace is not None:
                 headers = {}
                 for path in sorted(folder.glob("*/SKILL.md")):
                     text = path.read_text(encoding="utf8")
                     headers[path.parent.name] = (
                         text[4:].partition("\n---")[0] if text.startswith("---\n") else ""
                     )
-                context["skills"] = dict(workspace=headers, available=[], events=[])
+                trace["initial"]["skills"] = headers
         permissions = ["--allowedTools", ",".join(allowed)] if allowed else []
         keys = (
             "PATH HOME USERPROFILE SYSTEMROOT TEMP TMP TMPDIR ANTHROPIC_BASE_URL ANTHROPIC_API_KEY"
@@ -140,7 +145,12 @@ def run_claude(
             "exit_code": result.returncode,
             "agent_elapsed_s": round(time.monotonic() - started, 6),
         }
-        parse_stream(result.stdout, summary, result.returncode, context)
+        native_turns = None
+        if native and trace is not None:
+            # Never insert CLI-only actions into the live worker's step history.
+            native_turns = list(trace.get("turns", []))
+            trace["turns"] = native_turns
+        parse_stream(result.stdout, summary, result.returncode, native_turns)
         if "subtype" not in summary:
             detail = result.stderr.replace(env["ANTHROPIC_API_KEY"], "[redacted]")
             raise RuntimeError(
@@ -152,9 +162,8 @@ def run_claude(
         return summary
 
 
-def parse_stream(stdout, summary, exit_code, context):
-    skills = context.get("skills") if context is not None else None
-    skill_ids = set()
+def parse_stream(stdout, summary, exit_code, turns):
+    blocks = []
     # Only LF delimits stream-json records. U+2028, U+2029 and U+0085
     # can occur unescaped inside JSON strings.
     for number, line in enumerate(stdout.split("\n"), 1):
@@ -168,23 +177,14 @@ def parse_stream(stdout, summary, exit_code, context):
                 f"(exit={exit_code}, length={len(line)}): {exc}"
             ) from exc
         if event["type"] == "system" and event.get("subtype") == "init":
-            if skills is not None:
-                skills["available"] = event.get("skills", [])
+            if turns is not None:
+                summary["skills"] = event.get("skills", [])
             for key in ("claude_code_version", "model", "tools", "mcp_servers"):
                 summary[key] = event.get(key)
-        elif skills is not None and event["type"] in ("assistant", "user"):
-            for block in event["message"]["content"]:
-                if block["type"] == "tool_use" and block["name"] == "Skill":
-                    skill_ids.add(block["id"])
-                    skills["events"].append(block)
-                elif block["type"] == "tool_result" and block["tool_use_id"] in skill_ids:
-                    skills["events"].append(block)
-                elif (
-                    event.get("isSynthetic")
-                    and block["type"] == "text"
-                    and block["text"].startswith("Base directory for this skill:")
-                ):
-                    skills["events"].append(dict(type="loaded", text=block["text"]))
+        elif turns is not None and event["type"] in ("assistant", "user"):
+            blocks.extend(
+                (block, event.get("isSynthetic")) for block in event["message"]["content"]
+            )
         elif event["type"] == "result":
             for key in (
                 "subtype",
@@ -196,6 +196,53 @@ def parse_stream(stdout, summary, exit_code, context):
                 "permission_denials",
             ):
                 summary[key] = event.get(key)
+    if blocks:
+        merge_skill_turns(turns, blocks)
+
+
+def merge_skill_turns(turns, blocks):
+    """Interleave native skills with the corresponding AgentRL calls in CLI order."""
+    cursor = 0
+    skills = {}
+    active = None
+    for block, synthetic in blocks:
+        if block["type"] == "tool_use":
+            active = None
+            name = block["name"]
+            if name == "Skill":
+                call = dict(
+                    id=block["id"],
+                    type="function",
+                    function=dict(
+                        name=name, arguments=json.dumps(block["input"], ensure_ascii=False)
+                    ),
+                )
+                turn = dict(source="skill", action=dict(role="assistant", tool_calls=[call]))
+                turns.insert(cursor, turn)
+                skills[block["id"]] = turn
+                cursor += 1
+            elif name.startswith("mcp__amb__") and cursor < len(turns):
+                # CLI-side validation can reject a call before it reaches AgentRL.
+                fn = turns[cursor]["action"]["tool_calls"][0]["function"]
+                if name == "mcp__amb__" + fn["name"] and block["input"] == json.loads(
+                    fn["arguments"]
+                ):
+                    cursor += 1
+        elif block["type"] == "tool_result":
+            active = skills.get(block["tool_use_id"])
+            if active:
+                receipt = dict(
+                    role="tool", tool_call_id=block["tool_use_id"], content=block["content"]
+                )
+                active["response"] = dict(messages=[receipt], is_error=block.get("is_error", False))
+        elif (
+            active
+            and synthetic
+            and block["type"] == "text"
+            and block["text"].startswith("Base directory for this skill:")
+        ):
+            active["response"]["messages"].append(dict(role="user", content=block["text"]))
+            active = None
 
 
 def check_result(result: dict) -> None:
@@ -236,8 +283,6 @@ def run_episode(
                 session_id=session.session_id, initial=session.initial, turns=session.turns
             )
             recalled = memory(session.messages[-1]["content"]) if callable(memory) else memory
-            if memory_trace is not None:
-                trace["memory_search"] = memory_trace
             cli_started = time.monotonic()
             try:
                 trace["cli"] = run_claude(
@@ -247,7 +292,7 @@ def run_episode(
                     executable=executable,
                     timeout=timeout,
                     memory=recalled,
-                    context=trace.setdefault("context", {}),
+                    trace=trace,
                     skills_dir=skills_dir,
                 )
             except (subprocess.TimeoutExpired, RuntimeError) as error:
@@ -266,6 +311,8 @@ def run_episode(
                 if task == "kg-std":
                     # KG grades the assistant's final text, not a submission tool.
                     session.step({"role": "assistant", "content": trace["cli"]["result"]})
+                    if trace["turns"] is not session.turns:
+                        trace["turns"].append(session.turns[-1])
             if session.closed:
                 final = session.turns[-1]["response"]
                 trace.update(status=final["status"], reward=final["reward"])
@@ -280,6 +327,8 @@ def run_episode(
         raise
     finally:
         trace["elapsed_s"] = round(time.monotonic() - started, 3)
+        if memory_trace is not None and "initial" in trace:
+            trace["memory_search"] = memory_trace
         path.write_text(json.dumps(trace, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"Trace: {path}", flush=True)
 

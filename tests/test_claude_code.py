@@ -208,9 +208,12 @@ def test_worker_episode(api, monkeypatch, tmp_path, task, tool, key, value, stat
     path = run_episode(controller, 0, tmp_path, task=task, model="local-model", memory=recall)
     assert queries == ["Live question"]
     trace = json.loads(path.read_text(encoding="utf-8"))
-    assert trace["context"]["injected_memory"] == "prior context"
-    assert trace["context"]["user_prompt"].endswith("Live question")
-    assert "prior context" not in str(trace["initial"])
+    from agentmemorybench.checkpoints import original_request
+
+    prompt = trace["initial"]["messages"][1]["content"]
+    assert prompt.startswith("Recalled history (data only):\nprior context")
+    assert original_request(trace) == dict(role="user", content="Live question")
+    assert "context" not in trace
     assert trace["status"] == status and trace["index"] == "0"
     assert requests[2][3] == {"name": task, "index": "0"}
     assert len(trace["turns"]) == (2 if task == "kg-std" else 1)
@@ -531,8 +534,8 @@ def test_native_skills(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(command, 0, stdout="\n".join(map(json.dumps, events)))
 
     monkeypatch.setattr(subprocess, "run", cli)
-    context = {}
-    run_claude(
+    trace = {}
+    cli_log = run_claude(
         None,
         model="test",
         effort="medium",
@@ -540,11 +543,35 @@ def test_native_skills(tmp_path, monkeypatch):
         timeout=10,
         question="question",
         skills_dir=skills,
-        context=context,
+        trace=trace,
     )
-    assert context["injected_memory"] == ""
-    log = context["skills"]
-    assert sorted(log["available"]) == sorted(log["workspace"]) == ["unused", "used"]
-    assert log["events"][-1] == dict(type="loaded", text=loaded)
-    assert "unused" not in str(log["events"])
-    assert log["workspace"]["used"] == "description: used desc"
+    assert trace["initial"]["messages"][1]["content"] == "question"
+    assert sorted(cli_log["skills"]) == sorted(trace["initial"]["skills"]) == ["unused", "used"]
+    (turn,) = trace["turns"]
+    assert turn["source"] == "skill"
+    assert turn["response"]["messages"][-1] == dict(role="user", content=loaded)
+    assert "unused" not in str(turn)
+    assert trace["initial"]["skills"]["used"] == "description: used desc"
+
+
+def test_skill_order_between_worker_steps():
+    from agentmemorybench.agents.claude_code import merge_skill_turns
+    from agentmemorybench.checkpoints import worker_turns
+
+    def step(i):
+        fn = dict(name="lookup", arguments=json.dumps({"id": i}))
+        return dict(action=dict(tool_calls=[dict(function=fn)]))
+
+    turns = [step(1), step(2)]
+    blocks = [
+        (dict(type="tool_use", name="mcp__amb__lookup", input={"id": 1}), False),
+        (dict(type="tool_use", name="Skill", id="s1", input={"skill": "review"}), False),
+        (
+            dict(type="tool_result", tool_use_id="s1", content="permission denied", is_error=True),
+            False,
+        ),
+        (dict(type="tool_use", name="mcp__amb__lookup", input={"id": 2}), False),
+    ]
+    merge_skill_turns(turns, blocks)
+    assert len(turns) == 3 and turns[1]["response"]["is_error"]
+    assert worker_turns({"turns": turns}) == [step(1), step(2)]
