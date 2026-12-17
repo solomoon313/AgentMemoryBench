@@ -1,0 +1,146 @@
+"""B6 online XSkill. Only published skills enter the next Claude workspace."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from contextlib import nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from ... import siliconflow
+from ..base import MemoryEvent, MemoryUsage
+from .trajectory import convert
+
+REVISION = "4cc4bf1f6ab8a132ee4114215588621a4278280c"
+PROTOCOL = "xskill-native-online-v1"
+MODEL = "Qwen/Qwen3-14B"
+TOOL_LIMIT = 8
+
+
+class XSkill:
+    def __init__(self, ctx):
+        self.slots = ctx.slots
+        self.key = siliconflow.api_key("XSkill")
+        self.store = ctx.run / "xskill"
+        self.store.mkdir(exist_ok=True)
+        self._restore(len(ctx.completed))
+
+    def _restore(self, count):
+        self.tmp = TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.skills_dir = self.root / "published"
+        self.skills_dir.mkdir()
+        if count:
+            with ZipFile(self.store / f"slot-{count % 2}.zip") as z:
+                if int(z.read("completed")) != count:
+                    raise ValueError("XSkill snapshot does not match completed events")
+                z.extractall(self.root)
+            for name in json.loads((self.root / "main.json").read_text(encoding="utf8")):
+                self._publish(name)
+
+    def _publish(self, name):
+        source = self.root / "skills" / name
+        target = self.skills_dir / name
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.copytree(source, target, ignore=shutil.ignore_patterns(".*"))
+
+    def close(self):
+        self.tmp.cleanup()
+
+    def update(self, event: MemoryEvent, *, usage: MemoryUsage):
+        i = event.position
+        name = f"traj_{i:06d}"
+        receipt = self.store / f"{name}.update.json"
+        if receipt.exists():
+            # Learning finished, but the runner stopped before writing .done.json.
+            info = json.loads(receipt.read_text(encoding="utf8"))
+            self.close()
+            self._restore(i + 1)
+            for pair in info["tokens"]:
+                usage.add_llm(*pair)
+            usage.actual_writes = len(info["published"])
+            return
+        if event.kind == "session":
+            raw = json.dumps(dict(type="user", message=dict(content=event.messages[0]["content"])))
+        else:
+            raw = event.native_log.read_text(encoding="utf8")
+        md, meta = convert(raw, reward=event.feedback)
+        if not meta.get("query"):
+            raise ValueError("XSkill trajectory has no user request")
+        trajectories = self.root / "trajectories"
+        trajectories.mkdir(exist_ok=True)
+        (trajectories / f"{name}.md").write_text(md, encoding="utf8", newline="\n")
+        (trajectories / f"{name}.json").write_text(
+            json.dumps(meta, ensure_ascii=False), encoding="utf8"
+        )
+        try:
+            info = self._learn(name)
+            for pair in info["tokens"]:
+                usage.add_llm(*pair)
+            if info.get("account_error"):
+                raise siliconflow.AccountPaused(info["account_error"])
+            if info.get("error"):
+                raise RuntimeError(info["error"])
+            usage.actual_writes = len(info["published"])
+            before = time.monotonic()
+            for suffix in (".md", ".json"):
+                shutil.copyfile(trajectories / (name + suffix), self.store / (name + suffix))
+            for skill in info["published"]:
+                self._publish(skill)
+            self._snapshot(i + 1)
+            shutil.copyfile(self.root / "result.json", receipt)
+            usage.snapshot_elapsed_s = time.monotonic() - before
+        except Exception:
+            self.close()
+            self._restore(i)
+            raise
+
+    def _snapshot(self, count):
+        archive = self.root / "snapshot.zip"
+        with ZipFile(archive, "w", compression=ZIP_DEFLATED, compresslevel=1) as z:
+            z.writestr("completed", str(count))
+            z.write(self.root / "main.json", "main.json")
+            for directory in (self.root / "trajectories", self.root / "skills"):
+                for p in directory.rglob("*"):
+                    if p.is_file() and not p.name.startswith(".atom_"):
+                        z.write(p, p.relative_to(self.root))
+        shutil.copyfile(archive, self.store / f"slot-{count % 2}.zip")
+
+    def _learn(self, name):
+        # A child process confines XSkill's global registry and SQLite handles to this event.
+        home = self.root / "home"
+        home.mkdir(exist_ok=True)
+        env = {
+            k: os.environ[k]
+            for k in "PATH SYSTEMROOT TEMP TMP TMPDIR LANG".split()
+            if k in os.environ
+        }
+        env.update(
+            HOME=str(home),
+            USERPROFILE=str(home),
+            AGNO_TELEMETRY="false",
+            PYTHONUTF8="1",
+            XSKILL_SILICONFLOW_API_KEY=self.key,
+        )
+        with self.slots if self.slots is not None else nullcontext():
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "agentmemorybench.memories.xskill.learn",
+                    str(self.root),
+                    name,
+                ],
+                env=env,
+                capture_output=True,
+                encoding="utf8",
+                timeout=600,
+            )
+        if result.returncode:
+            raise RuntimeError(siliconflow.redact(result.stderr[-800:]))
+        return json.loads((self.root / "result.json").read_text(encoding="utf8"))

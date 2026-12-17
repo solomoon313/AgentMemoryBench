@@ -72,7 +72,12 @@ class Event:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 try:
                     result = run_claude(
-                        None, question=question, memory=memory, trace=trace, **config
+                        None,
+                        question=question,
+                        memory=memory,
+                        trace=trace,
+                        native_log=path.with_suffix(".jsonl") if self.native else None,
+                        **config,
                     )
                     trace["cli"] = result
                     check_result(result)
@@ -152,6 +157,8 @@ class Event:
                 self.messages.extend(tool_observations(turn))
 
     def prepare(self, recall, config, controller, run, grade, answers, *, persist, first):
+        self.run = run
+        self.native = "skills_dir" in config
         if self.kind == "session":
             self.record["session"] = self.event["session"]
             self.messages = [{"role": "user", "content": self.event["text"]}]
@@ -190,6 +197,9 @@ class Event:
             self.messages,
             feedback=self.record.get("reward"),
             injected_chars=self.record.get("injected_chars", 0),
+            native_log=(self.run / self.record["trace"]).with_suffix(".jsonl")
+            if self.native
+            else None,
         )
         update = MemoryUsage()
         before = time.monotonic()

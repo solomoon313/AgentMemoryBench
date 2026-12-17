@@ -60,6 +60,7 @@ def test_skill_only_bank(tmp_path, monkeypatch):
 
     def answer(*args, **kwargs):
         assert not kwargs["memory"] and kwargs["skills_dir"] == bank.skills_dir
+        assert kwargs["native_log"].suffix == ".jsonl"
         return dict(result="answer", exit_code=0, is_error=False)
 
     def execute(controller, index, directory, **kw):
@@ -82,4 +83,5 @@ def test_skill_only_bank(tmp_path, monkeypatch):
     monkeypatch.setattr(event, "run_episode", execute)
     run = runner.run_stream(plan, tmp_path, None, memory="test-skills", model="stub")
     assert bank.update.call_count == 2
+    assert [c.args[0].native_log.suffix for c in bank.update.call_args_list] == [".jsonl", ".jsonl"]
     assert json.loads((run / "cost.json").read_text())["total"]["search_calls"] == 0

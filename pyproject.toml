@@ -10,6 +10,7 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
+xskill = ["agentmemorybench[xskill-pilot,claude]", "tenacity", "pytest>=8"]
 xskill-pilot = [
     "xskill @ git+https://github.com/SkillNerds/xskill.git@4cc4bf1f6ab8a132ee4114215588621a4278280c",
     "agno==3.3.4", "openai==2.54.0", "httpx>=0.28,<1",

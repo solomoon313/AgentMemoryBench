@@ -15,6 +15,7 @@ from .everos import memory as everos
 from .mem0 import memory as mem0
 from .reme import memory as reme
 from .streamicl.memory import StreamICL
+from .xskill import memory as xskill
 
 
 @dataclass(frozen=True)
@@ -106,6 +107,23 @@ METHODS = {
             enable_thinking=False,
             prompt_sha256=sha256(awm.PROMPT.encode()).hexdigest(),
             locomo_prompt_sha256=sha256(awm.LOCOMO_PROMPT.encode()).hexdigest(),
+        ),
+    ),
+    "xskill": Method(
+        "skill",
+        lambda ctx: closing(xskill.XSkill(ctx)),
+        role="XSkill",
+        venv=".venv-xskill",
+        options=dict(
+            protocol=xskill.PROTOCOL,
+            revision=xskill.REVISION,
+            model=xskill.MODEL,
+            agno="3.3.4",
+            skill_opt=False,
+            canary=False,
+            threshold=10,
+            tool_call_limit=xskill.TOOL_LIMIT,
+            write_policy="all",
         ),
     ),
     "ace": Method(

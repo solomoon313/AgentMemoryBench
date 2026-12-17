@@ -72,6 +72,7 @@ class MemoryEvent:
     feedback: float | None = None
     # Length of the final memory payload sent to the agent (Python characters).
     injected_chars: int = 0
+    native_log: Path | None = None
 
 
 class Memory(Protocol):

@@ -506,6 +506,10 @@ def test_native_skills(tmp_path, monkeypatch):
         assert "--bare" not in command and "--disable-slash-commands" not in command
         assert command[command.index("--tools") + 1] == "Skill"
         assert command[command.index("--allowedTools") + 1] == "Skill"
+        assert "--no-session-persistence" not in command
+        projects = Path(kwargs["env"]["CLAUDE_CONFIG_DIR"]) / "projects" / "test"
+        projects.mkdir(parents=True)
+        (projects / "test.jsonl").write_text("session")
         assert "--max-turns" not in command
         config = Path(command[command.index("--mcp-config") + 1])
         assert json.loads(config.read_text())["mcpServers"] == {}
@@ -527,8 +531,10 @@ def test_native_skills(tmp_path, monkeypatch):
         timeout=10,
         question="question",
         skills_dir=skills,
+        native_log=tmp_path / "native.jsonl",
         trace=trace,
     )
     assert trace["initial"]["messages"][1]["content"] == "question"
     assert trace["capture"] == "cli-only"
+    assert (tmp_path / "native.jsonl").read_text() == "session"
     assert sorted(cli_log["skills"]) == ["unused", "used"]

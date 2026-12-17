@@ -55,6 +55,7 @@ def run_claude(
     memory: str = "",
     question: str = "",
     trace: dict | None = None,
+    native_log: Path | None = None,
     skills_dir: Path | None = None,
 ) -> dict:
     if not os.environ.get("ANTHROPIC_BASE_URL") or not os.environ.get("ANTHROPIC_API_KEY"):
@@ -104,43 +105,51 @@ def run_claude(
             if trace is not None
             else nullcontext(upstream)
         )
-        with relay as endpoint:
-            env["ANTHROPIC_BASE_URL"] = endpoint
-            result = subprocess.run(
-                [
-                    executable,
-                    "-p",
-                    *(
-                        ["--setting-sources", "project"]
-                        if native
-                        else ["--bare", "--disable-slash-commands"]
-                    ),
-                    "--model",
-                    model,
-                    "--effort",
-                    effort,
-                    "--tools",
-                    "Skill" if native else "",
-                    *permissions,
-                    "--permission-mode",
-                    "dontAsk",
-                    "--strict-mcp-config",
-                    "--mcp-config",
-                    str(config),
-                    "--no-session-persistence",
-                    "--system-prompt",
-                    system,
-                    "--output-format",
-                    "stream-json",
-                    "--verbose",
-                ],
-                cwd=workspace,
-                env=env,
-                input=prompt,
-                capture_output=True,
-                encoding="utf-8",
-                timeout=timeout,
-            )
+        try:
+            with relay as endpoint:
+                env["ANTHROPIC_BASE_URL"] = endpoint
+                result = subprocess.run(
+                    [
+                        executable,
+                        "-p",
+                        *(
+                            ["--setting-sources", "project"]
+                            if native
+                            else ["--bare", "--disable-slash-commands"]
+                        ),
+                        "--model",
+                        model,
+                        "--effort",
+                        effort,
+                        "--tools",
+                        "Skill" if native else "",
+                        *permissions,
+                        "--permission-mode",
+                        "dontAsk",
+                        "--strict-mcp-config",
+                        "--mcp-config",
+                        str(config),
+                        *([] if native_log else ["--no-session-persistence"]),
+                        "--system-prompt",
+                        system,
+                        "--output-format",
+                        "stream-json",
+                        "--verbose",
+                    ],
+                    cwd=workspace,
+                    env=env,
+                    input=prompt,
+                    capture_output=True,
+                    encoding="utf-8",
+                    timeout=timeout,
+                )
+        finally:
+            if native_log:
+                logs = list((root / "config" / "projects").glob("*/*.jsonl"))
+                if len(logs) == 1:
+                    shutil.copyfile(logs[0], native_log)
+        if native_log and result.returncode == 0 and not native_log.exists():
+            raise RuntimeError("Expected one native Claude Code session file")
         summary = {
             "exit_code": result.returncode,
             "agent_elapsed_s": round(time.monotonic() - started, 6),
@@ -236,6 +245,7 @@ def run_episode(
                     timeout=timeout,
                     memory=recalled,
                     trace=trace,
+                    native_log=path.with_suffix(".jsonl") if skills_dir is not None else None,
                     skills_dir=skills_dir,
                 )
             except (subprocess.TimeoutExpired, RuntimeError) as error:

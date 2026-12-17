@@ -19,6 +19,32 @@ retains the original text. Its `skill_calls` records each invocation and
 body. These are episode-level audit fields, separate from the agent's
 per-atom self-report. They do not establish whether the advice was followed.
 
+## Online learning protocol
+
+Each event runs in a separate process so the upstream registry, tool context
+and SQLite handles cannot persist across streams. The online runner replaces
+wall-clock watcher polling with one synchronous learning pass per event.
+Both successful and unsuccessful scored episodes provide scalar feedback.
+An unscored session is one dated user message. No task references are added.
+
+TaskAgent.run splits the Markdown. For every atom, process_atom_task runs
+TaskClusterAgent with its original tools. The original prompts control routing
+and scoring. The default candidate threshold is 10 per skill. Only main
+versions are copied to Claude Code. No vector lookup is run by AMB.
+SkillEditAgent.maybe_run retains the upstream requirement that a main skill
+has been used before it can be edited. For that gate, a verified load earns
+one record with the mean TaskAgent UX score for the episode. Model-reported
+names remain in the atom records. No description optimization or traffic
+split runs. An accepted staging change merges into main immediately.
+
+Qwen3-14B runs through the original Agno factory. The same eight-tool limit
+as the pilot applies to each learning agent run. This limit does not apply to
+the task-solving Claude process. A memory slot covers a serial learning pass
+with a 600-second timeout. Failed updates roll back to the previous snapshot.
+Successful updates save the skill repositories, candidates, atoms and
+trajectories before writing the event receipt. A receipt can recover an
+update that finished before AMB saved the corresponding done checkpoint.
+
 ## Matched experiment
 
 The fixture is a sanitized Claude Code 2.1.143 native session from a scripted

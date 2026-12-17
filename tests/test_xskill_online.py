@@ -1,0 +1,179 @@
+"""Real XSkill + Agno with scripted OpenAI completions, no paid provider."""
+
+import json
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+from threading import BoundedSemaphore
+from types import SimpleNamespace
+
+import pytest
+
+from agentmemorybench import siliconflow
+from agentmemorybench.memories.base import MemoryEvent, MemoryUsage
+from agentmemorybench.memories.xskill.memory import XSkill
+
+
+def scripted_worker():
+    import re
+
+    import openai
+    from openai.types.chat import ChatCompletion
+
+    from agentmemorybench.memories.xskill import learn
+
+    def create(self, **kwargs):
+        tools = [t["function"]["name"] for t in kwargs["tools"]]
+        msgs = kwargs["messages"]
+        n = sum(m["role"] == "tool" for m in msgs)
+        prompt = str(msgs)
+        if n and "error:" in str(msgs[-1].get("content", ""))[:60]:
+            print(str(msgs[-1])[:320], file=sys.stderr)
+        slug = "sql-extrema"
+        if "submit_atom" in tools:
+            line = int(re.search(r"\[line:(\d+)\]", prompt)[1])
+            actions = [
+                (
+                    "submit_atom",
+                    dict(
+                        start_line=line,
+                        intent="Find earliest titles",
+                        summary="Use SQL MIN to preserve ties.",
+                        ux_score=8,
+                        used_skills=[],
+                        tags=["sql", "min", "ties"],
+                    ),
+                )
+            ]
+        elif "add_task_to_skill" in tools:
+            atom = re.search(r"atom_traj_\d+_\d+", prompt)[0]
+            actions = []
+            if sys.argv[2] == "traj_000000":
+                actions.append(
+                    (
+                        "new_skill_folder",
+                        dict(skill_name=slug, description="Preserve tied SQL rows."),
+                    )
+                )
+            actions.append(
+                (
+                    "add_task_to_skill",
+                    dict(
+                        skill_name=slug,
+                        atom_id=atom,
+                        weightscore=6 if sys.argv[2] != "traj_000002" else 10,
+                    ),
+                )
+            )
+        else:
+            path = str(Path(sys.argv[1]) / "skills" / slug / "SKILL.md")
+            text = (
+                "---\nname: sql-extrema\ndescription: Find tied SQL rows.\n---\nUse MIN. "
+                + sys.argv[2]
+            )
+            commit = "commit_baby" if "commit_baby" in tools else "commit_to_staging"
+            actions = [
+                ("write_file", dict(path=path, content=text)),
+                (commit, dict(skill_name=slug, message="SQL update")),
+            ]
+        message = dict(role="assistant", content="Done")
+        if n < len(actions):
+            name, args = actions[n]
+            assert name in tools, tools
+            message = dict(
+                role="assistant",
+                tool_calls=[
+                    dict(
+                        id=f"call_{n}",
+                        type="function",
+                        function=dict(name=name, arguments=json.dumps(args)),
+                    )
+                ],
+            )
+        return ChatCompletion.model_validate(
+            dict(
+                id="chatcmpl-local",
+                created=1,
+                model=kwargs["model"],
+                object="chat.completion",
+                choices=[
+                    dict(
+                        index=0,
+                        message=message,
+                        finish_reason="tool_calls" if "tool_calls" in message else "stop",
+                    )
+                ],
+                usage=dict(prompt_tokens=10, completion_tokens=3, total_tokens=13),
+            )
+        )
+
+    openai.resources.chat.completions.Completions.create = create
+    learn.main()
+
+
+def test_online_evolution(tmp_path, monkeypatch):
+    pytest.importorskip("xskill")
+    monkeypatch.setenv("XSKILL_SILICONFLOW_API_KEY", "stub")
+    run = subprocess.run
+
+    def local(cmd, **kwargs):
+        assert cmd[2] == "agentmemorybench.memories.xskill.learn"
+        result = run([sys.executable, str(Path(__file__).resolve()), *cmd[3:]], **kwargs)
+        return result
+
+    monkeypatch.setattr(subprocess, "run", local)
+    ctx = SimpleNamespace(run=tmp_path, completed=[], slots=BoundedSemaphore(1))
+    raw = Path(__file__).parent / "fixtures/xskill_sql.jsonl"
+    with closing(XSkill(ctx)) as bank:
+        usage = MemoryUsage()
+        bank.update(
+            MemoryEvent(
+                0,
+                "locomo",
+                "session",
+                [dict(role="user", content="Find the earliest titles in SQL.")],
+            ),
+            usage=usage,
+        )
+        assert not list(bank.skills_dir.iterdir()) and usage.llm_calls > 0
+    ctx.completed = [{}]
+    with closing(XSkill(ctx)) as bank:
+        bank.update(
+            MemoryEvent(1, "dbbench-std", "execution", [], 1, native_log=raw), usage=MemoryUsage()
+        )
+        skill = bank.skills_dir / "sql-extrema" / "SKILL.md"
+        assert "traj_000001" in skill.read_text()
+        assert not (skill.parent / ".git").exists()
+    with closing(XSkill(ctx)) as bank:
+        # A committed XSkill snapshot may be one event ahead of the runner.
+        assert not list(bank.skills_dir.iterdir())
+        with monkeypatch.context() as patch:
+            patch.setattr(bank, "_learn", lambda name: pytest.fail("unexpected replay"))
+            bank.update(
+                MemoryEvent(1, "dbbench-std", "execution", [], 1, native_log=raw),
+                usage=MemoryUsage(),
+            )
+        assert "traj_000001" in (bank.skills_dir / "sql-extrema" / "SKILL.md").read_text()
+    ctx.completed.append({})
+    with closing(XSkill(ctx)) as bank:
+        usage = MemoryUsage()
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                bank, "_learn", lambda name: {"account_error": "XSkill: invalid key", "tokens": []}
+            )
+            with pytest.raises(siliconflow.AccountPaused):
+                bank.update(MemoryEvent(2, "locomo", "qa", [], 0, native_log=raw), usage=usage)
+            assert "traj_000001" in (bank.skills_dir / "sql-extrema" / "SKILL.md").read_text()
+            assert not (bank.store / "traj_000002.update.json").exists()
+        bank.update(MemoryEvent(2, "locomo", "qa", [], 0, native_log=raw), usage=usage)
+        assert usage.actual_writes == 1 and usage.llm_input_tokens == usage.llm_calls * 10
+        assert "traj_000002" in (bank.skills_dir / "sql-extrema" / "SKILL.md").read_text()
+        audit = json.loads((bank.store / "traj_000002.update.json").read_text())
+        assert audit["loaded"] == ["sql-extrema"] and audit["atoms"][0]["reported"] == []
+        assert set(audit["stages"]) == {"split", "cluster", "edit"}
+        assert ctx.slots.acquire(False)
+
+
+if __name__ == "__main__":
+    scripted_worker()

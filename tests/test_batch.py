@@ -284,7 +284,14 @@ def test_independent_memory_limit():
 
 @pytest.mark.parametrize(
     ("method", "role"),
-    [("mem0", "Mem0"), ("everos", "EverOS"), ("awm", "AWM"), ("ace", "ACE"), ("reme", "ReMe")],
+    [
+        ("mem0", "Mem0"),
+        ("everos", "EverOS"),
+        ("awm", "AWM"),
+        ("ace", "ACE"),
+        ("reme", "ReMe"),
+        ("xskill", "XSkill"),
+    ],
 )
 def test_memory_keys_prompt_once_per_pending_batch(tmp_path, monkeypatch, method, role):
     from agentmemorybench.evaluation import locomo

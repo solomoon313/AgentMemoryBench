@@ -568,7 +568,32 @@ examples without flushing short batches at the end. The saved induction
 output in `workflows/` allows embedding retries without repeating a successful
 model call.
 
-### B6 XSkill input pilot
+### B6 online XSkill
+
+Use the existing Claude Code installation and an isolated Python 3.13
+environment. The check runs the upstream Agno agents with scripted provider
+replies. Smoke and stage runs call SiliconFlow and the local task model.
+
+```bash
+bash scripts/run_xskill.sh setup
+bash scripts/run_xskill.sh check
+bash scripts/run_xskill.sh smoke --jobs 1 --judge-jobs 1 --memory-jobs 1
+```
+
+Enter the judge and XSkill keys separately. The memory key can also be set
+via `XSKILL_SILICONFLOW_API_KEY`. Stage runs reuse frozen B012 schedules.
+B6 writes under `online/fixed/b6`. Repeat the original command to resume.
+
+Each stream starts with no skills. Claude Code discovers published skills in
+its isolated workspace. Each QA or execution trace has a neighboring native
+`.jsonl` file. Session events use the dated dialogue directly. The stream's
+`xskill/` directory stores Markdown, metadata, update reports and alternating
+snapshots. Preserve it alongside the checkpoints. A write counts a published
+skill version. Candidate contributions are recorded in the update reports.
+The [adapter notes](agentmemorybench/memories/xskill/SOURCE.md) describe
+the publication rules and differences from the upstream watcher.
+
+#### Input pilot
 
 Convert a native Claude Code session locally without a model call. The
 default online view groups skill text with tool output and renders the

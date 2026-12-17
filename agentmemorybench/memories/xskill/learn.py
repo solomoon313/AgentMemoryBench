@@ -1,0 +1,165 @@
+"""One isolated online XSkill update using upstream Agno agents."""
+
+import json
+import sys
+from pathlib import Path
+
+from ... import siliconflow
+from .memory import MODEL, TOOL_LIMIT
+
+
+def learn(root, name, info):
+    from xskill.agents import agent_tools
+    from xskill.agents.agno_factory import make_default_factory
+    from xskill.agents.skill_edit_agent import SkillEditAgent
+    from xskill.agents.task_agent import TaskAgent
+    from xskill.canary import append_ux_score, merge_staging_to_main
+    from xskill.pipeline.atom import AtomTaskStore
+    from xskill.pipeline.runner import process_atom_task
+    from xskill.skill import candidates
+    from xskill.skill.git import current_branch, run_git
+
+    skills = root / "skills"
+    skills.mkdir(exist_ok=True)
+    traj = root / "trajectories"
+    spill = root / "spill"
+    spill.mkdir(exist_ok=True)
+    db = root / "registry.db"
+    store = AtomTaskStore(root=traj)
+    config = dict(
+        llm=dict(
+            model=MODEL,
+            base_url=siliconflow.BASE_URL,
+            api_key=siliconflow.api_key("XSkill"),
+            max_context=32768,
+            max_tokens=4096,
+            temperature=0,
+            extra_body=dict(enable_thinking=False),
+            max_retries=1,
+            client_max_retries=0,
+            request_timeout=90,
+        ),
+        skill_opt=dict(enabled=False),
+        canary=dict(enabled=False),
+    )
+
+    def factory(stage):
+        build = make_default_factory(config, stage=stage, spill_root=spill)
+
+        def create(**kwargs):
+            agent = build(**kwargs, tool_call_limit=TOOL_LIMIT, retries=0)
+            api = agent.model.get_client().chat.completions
+            send = api.create
+
+            def counted(**params):
+                if info.get("error"):
+                    raise RuntimeError(info["error"])
+                try:
+                    reply = send(**params)
+                except Exception as exc:
+                    # Agno can consume SDK failures before returning a run status.
+                    info["error"] = f"{stage}: {type(exc).__name__}"
+                    try:
+                        siliconflow.check_account_error(exc, "XSkill")
+                    except siliconflow.AccountPaused as error:
+                        info["account_error"] = str(error)
+                    raise
+                u = reply.usage
+                info["tokens"].append([u.prompt_tokens, u.completion_tokens] if u else [None, None])
+                info["stages"].append(stage)
+                return reply
+
+            api.create = counted
+            return agent
+
+        return create
+
+    atoms = TaskAgent(agno_agent_factory=factory("split"), store=store, skill_dir=skills).run(
+        traj_id=name, traj_path=traj / f"{name}.md"
+    )
+    meta = json.loads((traj / f"{name}.json").read_text(encoding="utf8"))
+    for atom in atoms:
+        result = process_atom_task(
+            atom_id=atom.atom_id,
+            config=config,
+            skill_dir=skills,
+            store=store,
+            embed_client=None,
+            agno_agent_factory=factory("cluster"),
+            db_path=db,
+            spill_root=spill,
+        )
+        assignments = result["skill_assignments"]
+        if not assignments:
+            raise RuntimeError(f"No recorded XSkill assignment for {atom.atom_id}")
+        info["atoms"].append(
+            dict(
+                id=atom.atom_id,
+                ux=atom.ux_score,
+                reported=atom.used_skills,
+                assignments=assignments,
+            )
+        )
+
+    context = agent_tools.create_agent_tool_context(
+        skill_dir=skills,
+        data_dir=skills,
+        config=config,
+        atom_skill_dir=skills,
+        atom_store=store,
+        default_traj_root=traj,
+        spill_root=spill,
+        registry_db_path=db,
+    )
+    main = []
+    with agent_tools.use_agent_tool_context(context):
+        for folder in sorted(skills.iterdir()):
+            if folder.name.startswith(".") or not (folder / ".git").is_dir():
+                continue
+            branch = current_branch(str(folder))
+            if branch == "main" and folder.name in meta["used_skills"] and atoms:
+                sha = run_git(["rev-parse", "main"], cwd=str(folder))[1].strip()
+                append_ux_score(
+                    folder,
+                    traj_id=name,
+                    skill_name=folder.name,
+                    side="main",
+                    commit_sha=sha,
+                    score=sum(a.ux_score for a in atoms) / len(atoms),
+                    reasons="Observed native Skill load; episode mean UX",
+                )
+            ready = candidates.ready_for_promotion_v2(candidates.load_candidates(folder))
+            if ready:
+                editor = SkillEditAgent(
+                    skill_dir=folder,
+                    store=store,
+                    agno_agent_factory=factory("edit"),
+                    llm_cfg=config["llm"],
+                    traj_root=traj,
+                )
+                if branch == "baby" or editor._main_has_ux_score():
+                    if not editor.maybe_run():
+                        raise RuntimeError(f"Skill edit did not commit: {folder.name}")
+                    if branch == "main" and not merge_staging_to_main(folder):
+                        raise RuntimeError(f"Could not promote {folder.name}")
+                    info["published"].append(folder.name)
+            if current_branch(str(folder)) == "main":
+                main.append(folder.name)
+    info["loaded"] = meta["used_skills"]
+    (root / "main.json").write_text(json.dumps(main), encoding="utf8")
+
+
+def main():
+    root = Path(sys.argv[1])
+    info = dict(atoms=[], published=[], tokens=[], stages=[])
+    try:
+        learn(root, sys.argv[2], info)
+    except Exception as exc:
+        info.setdefault("error", siliconflow.redact(f"{type(exc).__name__}: {exc}")[:500])
+    (root / "result.json").write_text(
+        json.dumps(info, ensure_ascii=False, indent=2), encoding="utf8"
+    )
+
+
+if __name__ == "__main__":
+    main()
