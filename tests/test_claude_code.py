@@ -13,13 +13,15 @@ from agentmemorybench.agents.claude_code import run_claude, run_episode
 from agentmemorybench.runner import run_stream
 
 
-def test_locomo_keeps_one_turn(monkeypatch):
+def test_locomo_has_no_turn_cap_or_tools(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8000")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "local")
 
     def cli(command, **kwargs):
         assert kwargs["env"]["CLAUDE_CODE_MAX_RETRIES"] == "0"
-        assert command[command.index("--max-turns") + 1] == "1"
+        assert "--max-turns" not in command
+        assert command[command.index("--tools") + 1] == ""
+        assert "--disable-slash-commands" in command
         assert "--allowedTools" not in command
         result = dict(type="result", subtype="success", is_error=False, result="bowling")
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(result))
@@ -504,7 +506,7 @@ def test_native_skills(tmp_path, monkeypatch):
         assert "--bare" not in command and "--disable-slash-commands" not in command
         assert command[command.index("--tools") + 1] == "Skill"
         assert command[command.index("--allowedTools") + 1] == "Skill"
-        assert command[command.index("--max-turns") + 1] == "2"
+        assert "--max-turns" not in command
         config = Path(command[command.index("--mcp-config") + 1])
         assert json.loads(config.read_text())["mcpServers"] == {}
         assert input == "question"

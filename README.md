@@ -125,9 +125,9 @@ The runner explicitly sets Claude Code's reasoning effort to `medium` by default
 
 Each run uses a fresh workspace and CLI config directory. The [CLI options](https://code.claude.com/docs/en/cli-reference) disable session persistence and restrict MCP to the episode server. Ordinary methods use bare mode with no built-in tools. Native skill methods enable the built-in Skill tool and project skill discovery.
 
-The five execution domains use the worker's native step limit without a CLI turn cap.
-LoCoMo QA sets `--max-turns 1` for ordinary methods and `--max-turns 2` for
-native skills. The CLI timeout defaults to 600 seconds (`--timeout`).
+LoCoMo QA and all five execution domains omit `--max-turns`.
+The CLI timeout defaults to 600 seconds (`--timeout`).
+Each execution worker enforces its own step limit.
 Each environment tool call sends one `/interact` request. KG also submits
 the final text as a step if its worker is still open. Once the worker returns
 `finish: true`, any subsequent tool call is rejected locally before it can
@@ -678,7 +678,7 @@ at rollout time in the inference backend.
 
 A native skill bank supplies a stream-specific `skills_dir` and skips search.
 QA and execution workspaces expose those skills under `.claude/skills`.
-QA can answer directly or use a turn to load a skill before answering.
+QA can answer directly or load one or more skills before answering.
 Skill calls stay local to Claude Code and consume no worker steps.
 
 ### Freeze a schedule
@@ -716,7 +716,7 @@ python -m agentmemorybench.runner \
 ```
 
 Each session is a learning event. Each scored target opens a fresh Claude Code
-workspace. Ordinary QA uses one CLI turn with no tools. Execution uses the worker's MCP
+workspace. Ordinary QA has no tools. Execution uses the worker's MCP
 tools. With `--memory none` (B0), the fixed-access hooks run without storing
 or retrieving any history. Search returns an empty list for each QA or live
 worker request. Updates discard every session, prediction and trajectory,
