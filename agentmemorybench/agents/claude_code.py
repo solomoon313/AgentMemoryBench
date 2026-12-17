@@ -81,6 +81,8 @@ def run_claude(
         if session:
             allowed.extend("mcp__amb__" + t["function"]["name"] for t in session.tools)
         native = skills_dir is not None
+        # A native QA may first load a skill, then answer. Docker owns execution limits.
+        turn_limit = ["--max-turns", "2" if native else "1"] if session is None else []
         if native:
             folder = workspace / ".claude" / "skills"
             shutil.copytree(skills_dir, folder)
@@ -133,7 +135,7 @@ def run_claude(
                     "--output-format",
                     "stream-json",
                     "--verbose",
-                    *(["--max-turns", "1"] if session is None else []),
+                    *turn_limit,
                 ],
                 cwd=workspace,
                 env=env,

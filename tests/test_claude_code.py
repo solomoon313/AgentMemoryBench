@@ -503,6 +503,10 @@ def test_native_skills(tmp_path, monkeypatch):
     def cli(command, *, cwd, input, **kwargs):
         assert "--bare" not in command and "--disable-slash-commands" not in command
         assert command[command.index("--tools") + 1] == "Skill"
+        assert command[command.index("--allowedTools") + 1] == "Skill"
+        assert command[command.index("--max-turns") + 1] == "2"
+        config = Path(command[command.index("--mcp-config") + 1])
+        assert json.loads(config.read_text())["mcpServers"] == {}
         assert input == "question"
         assert (cwd / ".claude/skills/used/SKILL.md").exists()
         events = [

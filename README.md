@@ -123,10 +123,11 @@ python -m agentmemorybench.agents.claude_code --task db --model "$MODEL_ID" --in
 
 The runner explicitly sets Claude Code's reasoning effort to `medium` by default and records the requested value in the trace. The Qwen3.8-27B template tested on DSW accepts `low`, `medium` and `xhigh`. It rejects the CLI's implicit `high` with HTTP 400. Keep effort fixed across comparison runs.
 
-Each run uses a fresh workspace and CLI config directory. The [CLI options](https://code.claude.com/docs/en/cli-reference) disable built-in tools, auto memory, skills and session persistence, and restrict MCP to the episode server. This isolates benchmark context at the application level. The worker containers provide the task environments.
+Each run uses a fresh workspace and CLI config directory. The [CLI options](https://code.claude.com/docs/en/cli-reference) disable session persistence and restrict MCP to the episode server. Ordinary methods use bare mode with no built-in tools. Native skill methods enable the built-in Skill tool and project skill discovery.
 
-The five execution domains use the worker's native step limit. Only LoCoMo QA
-sets `--max-turns 1`. The CLI timeout defaults to 600 seconds (`--timeout`).
+The five execution domains use the worker's native step limit without a CLI turn cap.
+LoCoMo QA sets `--max-turns 1` for ordinary methods and `--max-turns 2` for
+native skills. The CLI timeout defaults to 600 seconds (`--timeout`).
 Each environment tool call sends one `/interact` request. KG also submits
 the final text as a step if its worker is still open. Once the worker returns
 `finish: true`, any subsequent tool call is rejected locally before it can
@@ -676,8 +677,9 @@ For GRPO, collect token IDs, sampled-token masks and policy log probabilities
 at rollout time in the inference backend.
 
 A native skill bank supplies a stream-specific `skills_dir` and skips search.
-The execution workspace exposes those skills under `.claude/skills`. QA
-keeps its one-turn budget with skills disabled. Other methods use bare mode.
+QA and execution workspaces expose those skills under `.claude/skills`.
+QA can answer directly or use a turn to load a skill before answering.
+Skill calls stay local to Claude Code and consume no worker steps.
 
 ### Freeze a schedule
 
@@ -714,7 +716,7 @@ python -m agentmemorybench.runner \
 ```
 
 Each session is a learning event. Each scored target opens a fresh Claude Code
-workspace. QA uses one model turn with no tools. Execution uses the worker's MCP
+workspace. Ordinary QA uses one CLI turn with no tools. Execution uses the worker's MCP
 tools. With `--memory none` (B0), the fixed-access hooks run without storing
 or retrieving any history. Search returns an empty list for each QA or live
 worker request. Updates discard every session, prediction and trajectory,

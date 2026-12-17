@@ -59,7 +59,7 @@ def test_skill_only_bank(tmp_path, monkeypatch):
     )
 
     def answer(*args, **kwargs):
-        assert not kwargs["memory"] and "skills_dir" not in kwargs
+        assert not kwargs["memory"] and kwargs["skills_dir"] == bank.skills_dir
         return dict(result="answer", exit_code=0, is_error=False)
 
     def execute(controller, index, directory, **kw):
