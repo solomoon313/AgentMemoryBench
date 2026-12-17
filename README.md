@@ -561,6 +561,41 @@ examples without flushing short batches at the end. The saved induction
 output in `workflows/` allows embedding retries without repeating a successful
 model call.
 
+### B8 ReMe
+
+Use the [pinned ReMe engine](https://github.com/agentscope-ai/ReMe/tree/0f2f673494a5f601462ae470d065e9597e56e9d8).
+Setup creates a Python 3.13 environment for ReMe and MCP 2. Keep the existing
+Claude Code binary and local BGE-M3 service. The check uses live SiliconFlow
+requests with an independent ReMe key (hidden prompt or `REME_SILICONFLOW_API_KEY`).
+
+```bash
+bash scripts/run_reme.sh setup
+bash scripts/run_reme.sh check
+bash scripts/run_reme.sh smoke --jobs 1 --judge-jobs 1 --memory-jobs 1
+```
+
+Each stream owns one workspace. Auto Memory sees dated speaker turns or
+an observer transcript with visible feedback, including failures. The
+upstream history formatter drops structured tool results, so tool calls
+and observations are serialized as text. ReMe uses the EverOS event clock.
+Auto Dream runs after the final event of each LoCoMo session, including
+the last session of a plan. No cron jobs or background file watchers run.
+We synchronously index daily and digest notes before the next event.
+Search uses BM25 and BGE-M3 with native link expansion and a limit of five.
+All memory LLM calls use Qwen3-14B with thinking disabled. Writes count
+changed daily cards and created or updated digest nodes. Two alternating
+workspace snapshots support resumption. Stage runs reuse B012 plans and
+write to `online/fixed/b8`.
+
+### Inspect a recalled prompt
+
+Run `python -m scripts.show_prompt /path/to/run/traces/episode.json` from the
+checkout to reconstruct StreamICL or Chunk-RAG user input for Claude Code.
+The worker's initial messages stay unchanged. The command joins injected
+items in rank order from the original checkpoints. If the first item was
+split, supply `--tokenizer PATH` when the original tokenizer has moved.
+The result excludes the separate system prompt and CLI-added messages.
+
 ### Freeze a schedule
 
 Run `bash scripts/setup_judge.sh` once to install the pinned LoCoMo-Refined

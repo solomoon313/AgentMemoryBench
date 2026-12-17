@@ -19,17 +19,14 @@ from ..environments.session import tool_observations
 
 @contextmanager
 def serve_tools(session: Session) -> Iterator[str]:
-    server = Server("amb")
     tools = [
         Tool(name=f["name"], description=f.get("description"), inputSchema=f["parameters"])
         for f in (tool["function"] for tool in session.tools)
     ]
 
-    @server.list_tools()
     async def list_tools() -> list[Tool]:
         return tools
 
-    @server.call_tool()
     async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         # The synchronous worker call serializes actions in this episode's server thread.
         step = session.call_tool(name, **arguments)
@@ -40,6 +37,33 @@ def serve_tools(session: Session) -> Iterator[str]:
             TextContent(type="text", text=m["content"])
             for m in tool_observations(session.turns[-1])
         ]
+
+    if hasattr(Server, "list_tools"):
+        server = Server("amb")
+        server.list_tools()(list_tools)
+        server.call_tool()(call_tool)
+    else:
+        # ReMe 0.4.3 requires the MCP 2 constructor API.
+        from mcp.types import CallToolResult, ListToolsResult
+        from jsonschema import ValidationError, validate
+
+        async def listed(ctx, params):
+            return ListToolsResult(tools=tools)
+
+        async def called(ctx, params):
+            args = params.arguments or {}
+            try:
+                validate(args, schemas[params.name])
+                return CallToolResult(content=await call_tool(params.name, args))
+            except (ValidationError, KeyError, RuntimeError, ValueError) as exc:
+                return CallToolResult(
+                    is_error=True, content=[TextContent(type="text", text=str(exc))]
+                )
+
+        schemas = {t.name: t.input_schema for t in tools}
+        server = Server(
+            "amb", on_list_tools=listed, on_call_tool=called, get_tool_input_schema=schemas.get
+        )
 
     manager = StreamableHTTPSessionManager(server, stateless=True, json_response=True)
     path = "/mcp/" + secrets.token_urlsafe(24)

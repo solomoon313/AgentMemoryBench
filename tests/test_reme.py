@@ -1,0 +1,143 @@
+"""Exercise the pinned ReMe engine offline. Only the OpenAI transport is stubbed."""
+
+from contextlib import closing
+import json
+from threading import BoundedSemaphore
+from zipfile import ZipFile
+
+import pytest
+
+from agentmemorybench import siliconflow
+from agentmemorybench.memories.base import MemoryUsage, MemoryEvent, MemoryQuery
+from agentmemorybench.memories.reme.memory import ReMe, messages_for, MODEL
+
+
+def test_tool_observation():
+    native = pytest.importorskip("reme.steps.evolve.auto_memory").AutoMemoryStep
+    result = dict(type="tool_result", id="c1", name="execute_sql", output="OBS-678")
+    raw = dict(role="assistant", name="agent", content=[result])
+    event = MemoryEvent(
+        1,
+        "dbbench-std",
+        "execution",
+        [
+            dict(role="user", content="list tables"),
+            dict(
+                role="assistant",
+                tool_calls=[dict(function=dict(name="execute_sql", arguments="{}"))],
+            ),
+            dict(role="tool", content=result["output"]),
+        ],
+        0,
+    )
+    text = messages_for(event, (1647532021000, []))[0]
+    assert "OBS-678" not in native._format_history(None, [native._to_msg(raw)])
+    rendered = native._format_history(None, [native._to_msg(text)])
+    assert all(
+        s in rendered for s in ("execute_sql", "OBS-678", "feedback=0", "2022-03-17T15:47:01")
+    )
+
+
+def test_real_workspace(tmp_path, monkeypatch):
+    pytest.importorskip("reme")
+    import openai
+    import httpx
+
+    monkeypatch.setenv(siliconflow.REME_KEY, "test-only")
+    calls = []
+    slots = BoundedSemaphore(1)
+    reject = False
+
+    async def request(self, cast_to, options, **kwargs):
+        d = options.json_data
+        if "embedding" in options.url:
+            assert d["model"] == "BAAI/bge-m3" and d["encoding_format"] == "float"
+            return cast_to.model_validate(
+                dict(
+                    object="list",
+                    model=d["model"],
+                    data=[
+                        dict(embedding=[0.01] * 1024, index=i, object="embedding")
+                        for i in range(len(d["input"]))
+                    ],
+                    usage=dict(prompt_tokens=9, total_tokens=9),
+                )
+            )
+        assert not slots.acquire(False)
+        assert d["model"] == MODEL and options.extra_json["enable_thinking"] is False
+        if reject:
+            raise openai.AuthenticationError(
+                "invalid",
+                response=httpx.Response(401, request=httpx.Request("POST", "https://example.org")),
+                body=None,
+            )
+        tools = [t["function"]["name"] for t in d.get("tools", [])]
+        calls.append(tools)
+        message = dict(role="assistant", content='{"units":[]}')
+        if tools == ["daily_write"] and not any(m["role"] == "tool" for m in d["messages"]):
+            args = dict(
+                date="2022-03-17",
+                session_id="event-0",
+                name="greeting",
+                description="hello",
+                content="James says hello",
+            )
+            message = dict(
+                role="assistant",
+                content=None,
+                tool_calls=[
+                    dict(
+                        id="call_1",
+                        type="function",
+                        function=dict(name="daily_write", arguments=json.dumps(args)),
+                    )
+                ],
+            )
+        return cast_to.model_validate(
+            dict(
+                id="chatcmpl-test",
+                object="chat.completion",
+                created=1,
+                model=MODEL,
+                choices=[
+                    dict(
+                        index=0,
+                        finish_reason="tool_calls" if message.get("tool_calls") else "stop",
+                        message=message,
+                    )
+                ],
+                usage=dict(prompt_tokens=3, completion_tokens=1, total_tokens=4),
+            )
+        )
+
+    monkeypatch.setattr(openai.AsyncOpenAI, "request", request)
+    conversation = dict(
+        sessions=[
+            dict(
+                session_index=1,
+                date_time="3:47 pm on 17 March, 2022",
+                messages=[dict(speaker="James", text="Hello world")],
+            )
+        ]
+    )
+    events = [dict(kind="session", session=1, text="3:47 pm on 17 March, 2022\nJames: Hello world")]
+    query = MemoryQuery(1, "locomo", "hello")
+    with closing(ReMe(tmp_path, 0, slots, conversation, events)) as bank:
+        u = MemoryUsage()
+        bank.update(MemoryEvent(0, "locomo", "session", [], None), usage=u)
+        assert u.llm_calls == len(calls) and u.embedding_calls and u.actual_writes == 1
+        assert ["read"] in calls
+        hits = bank.search(query, usage=MemoryUsage())
+        assert any("James says hello" in h.content for h in hits)
+    with ZipFile(tmp_path / "memory/slot-1.zip") as z:
+        assert all(b"test-only" not in z.read(n) for n in z.namelist())
+    with closing(ReMe(tmp_path, 1, slots, conversation, events)) as bank:
+        assert bank.search(query, usage=MemoryUsage()) == hits
+        bank.clock.append((1647532021000, []))
+        reject = True
+        with pytest.raises(siliconflow.AccountPaused):
+            bank.update(
+                MemoryEvent(1, "locomo", "qa", [dict(role="user", content="Hi")], 0),
+                usage=MemoryUsage(),
+            )
+        assert bank.search(query, usage=MemoryUsage()) == hits

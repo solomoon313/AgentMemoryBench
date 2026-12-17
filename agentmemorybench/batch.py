@@ -21,6 +21,7 @@ from .environments.locomo import PUBLIC, load_histories
 from .evaluation.efficiency import memory_metrics
 from .evaluation.locomo import MODEL, judge_api_key
 from .memories.mem0.memory import SESSION_FORMAT
+from .memories.reme import memory as reme
 from .memories.awm import memory as awm
 from .memories.everos.memory import PROTOCOL
 from .memories.retrieval import ENDPOINTS
@@ -370,6 +371,8 @@ def main():
             parser.error("Retrieval requires a local --tokenizer and positive --memory-tokens")
         settings["memory_tokens"] = args.memory_tokens
         settings["embedding_backend"] = args.embedding_backend
+    if "reme" in args.memory:
+        settings["reme_protocol"] = reme.PROTOCOL
     if "awm" in args.memory:
         settings["awm_protocol"] = awm.PROTOCOL
     if "mem0" in args.memory:
@@ -421,7 +424,7 @@ def main():
     if pending:
         methods = {method for _, method in pending}
         limits = f"Concurrency | streams={args.jobs} | judge={args.judge_jobs}"
-        if methods & {"mem0", "everos", "awm"}:
+        if methods & {"mem0", "everos", "awm", "reme"}:
             limits += f" | memory LLM={args.memory_jobs}"
         print(limits)
         worker = partial(
@@ -438,6 +441,8 @@ def main():
         # LoCoMo-Refined shares a judge client inside each process.
         try:
             os.environ["SILICONFLOW_API_KEY"] = judge_api_key()
+            if "reme" in methods:
+                os.environ[siliconflow.REME_KEY] = siliconflow.api_key("ReMe")
             if "awm" in methods:
                 os.environ[siliconflow.AWM_KEY] = siliconflow.api_key("AWM")
             if "everos" in methods:

@@ -9,13 +9,14 @@ from .. import siliconflow
 from . import retrieval
 from .awm import memory as awm
 from .everos import memory as everos
+from .reme import memory as reme
 from .mem0 import memory as mem0
 from .chunk_rag.memory import CHUNK_TOKENS, ChunkRAG
 from .no_memory.memory import NoMemory
 from .streamicl.memory import StreamICL
 
 RETRIEVERS = {"streamicl": StreamICL, "chunk-rag": ChunkRAG}
-MEMORIES = ("none", *RETRIEVERS, "mem0", "everos", "awm")
+MEMORIES = ("none", *RETRIEVERS, "mem0", "everos", "awm", "reme")
 
 
 def settings_for(memory, tokenizer, memory_tokens, embedding_backend):
@@ -37,6 +38,19 @@ def settings_for(memory, tokenizer, memory_tokens, embedding_backend):
             enable_thinking=False,
             prompt_sha256=sha256(awm.PROMPT.encode()).hexdigest(),
             locomo_prompt_sha256=sha256(awm.LOCOMO_PROMPT.encode()).hexdigest(),
+        )
+    elif memory == "reme":
+        if embedding_backend != "local":
+            raise ValueError("ReMe requires local BGE-M3")
+        top_k = reme.TOP_K
+        settings["reme"] = dict(
+            protocol=reme.PROTOCOL,
+            extractor=reme.MODEL,
+            temperature=0,
+            enable_thinking=False,
+            embedding_dims=1024,
+            method="hybrid",
+            dream="session_end",
         )
     elif memory == "everos":
         if embedding_backend != "local":
@@ -92,11 +106,13 @@ def settings_for(memory, tokenizer, memory_tokens, embedding_backend):
 def open_memory(name, run, completed, encoder, backend, slots, plan, data):
     if name == "none":
         return nullcontext(NoMemory())
-    if name in {"mem0", "everos"}:
+    if name in {"mem0", "everos", "reme"}:
         with (data / "conversations.jsonl").open(encoding="utf8") as file:
             conversation = next(
                 row for row in map(json.loads, file) if row["conversation_idx"] == plan["history"]
             )
+        if name == "reme":
+            return closing(reme.ReMe(run, len(completed), slots, conversation, plan["events"]))
         if name == "everos":
             return closing(everos.EverOS(run, len(completed), slots, conversation, plan["events"]))
         sessions = mem0.session_inputs(conversation)

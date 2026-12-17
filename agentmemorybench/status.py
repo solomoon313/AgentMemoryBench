@@ -301,7 +301,7 @@ class Monitor:
                 f"Seeds {', '.join(map(str, args.seeds))} · streams {args.jobs} · judge slots {args.judge_jobs}"
                 + (
                     f" · memory LLM slots {args.memory_jobs}"
-                    if {"mem0", "everos", "awm"}.intersection(methods)
+                    if {"mem0", "everos", "awm", "reme"}.intersection(methods)
                     else ""
                 )
                 + f" · retries {args.retries}",
@@ -370,7 +370,9 @@ class Monitor:
                     "",
                     "~~~bash",
                     "cd " + shlex.quote(str(Path(__file__).resolve().parents[1])),
-                    "source .venv-everos/bin/activate"
+                    "source .venv-reme/bin/activate"
+                    if "reme" in methods
+                    else "source .venv-everos/bin/activate"
                     if "everos" in methods
                     else "source .venv-mem0/bin/activate"
                     if "mem0" in methods

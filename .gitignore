@@ -4,6 +4,7 @@ __pycache__/
 .venv/
 .venv-mem0/
 .venv-everos/
+.venv-reme/
 .pytest_cache/
 .ruff_cache/
 build/

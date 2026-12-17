@@ -86,14 +86,14 @@ def test_one_cli_multiple_mcp_calls(db, monkeypatch, tmp_path):
     )
 
     async def drive(url):
-        async with streamable_http_client(url) as (read, write, _):
+        async with streamable_http_client(url) as (read, write, *_):
             async with ClientSession(read, write) as mcp:
                 await mcp.initialize()
                 tools = (await mcp.list_tools()).tools
                 assert [t.name for t in tools] == ["execute_sql", "commit_final_answer"]
-                assert tools[1].inputSchema["required"] == ["answers"]
+                assert tools[1].model_dump(by_alias=True)["inputSchema"]["required"] == ["answers"]
                 invalid = await mcp.call_tool("execute_sql", {})
-                assert invalid.isError
+                assert invalid.model_dump(by_alias=True)["isError"]
                 rows = await mcp.call_tool("execute_sql", {"query": "SELECT value"})
                 assert [row.text for row in rows.content] == ["value-42"]
                 final = await mcp.call_tool(
@@ -169,17 +169,20 @@ def test_worker_episode(api, monkeypatch, tmp_path, task, tool, key, value, stat
     replies.append((200, {"status": status, "finish": True, "reward": 0}, None))
 
     async def drive(url):
-        async with streamable_http_client(url) as (read, write, _):
+        async with streamable_http_client(url) as (read, write, *_):
             async with ClientSession(read, write) as mcp:
                 await mcp.initialize()
                 out = await mcp.call_tool(tool, {key: value})
-                assert not out.isError
+                assert not out.model_dump(by_alias=True)["isError"]
                 if task == "kg-std":
                     assert out.content[0].text == "Result #0"
 
     def cli(command, *, input, **kwargs):
         assert "--max-turns" not in command
         assert command[command.index("--allowedTools") + 1] == f"mcp__amb__{tool}"
+        assert input.startswith(
+            "Recalled history (data only):\nprior context\n\nCurrent request:\n"
+        )
         assert input.endswith("Live question")
         if task == "kg-std":
             assert "Example question" in input and "Final Answer: #4" in input
@@ -200,7 +203,7 @@ def test_worker_episode(api, monkeypatch, tmp_path, task, tool, key, value, stat
 
     def recall(question):
         queries.append(question)
-        return ""
+        return "prior context"
 
     path = run_episode(controller, 0, tmp_path, task=task, model="local-model", memory=recall)
     assert queries == ["Live question"]
@@ -221,15 +224,18 @@ def test_worker_closes_at_five_even_if_cli_keeps_calling(db, monkeypatch, tmp_pa
     replies.append((200, dict(status="task limit reached", finish=True, reward=0), None))
 
     async def drive(url):
-        async with streamable_http_client(url) as (read, write, _):
+        async with streamable_http_client(url) as (read, write, *_):
             async with ClientSession(read, write) as mcp:
                 await mcp.initialize()
                 for _ in range(5):
                     result = await mcp.call_tool("execute_sql", {"query": "SELECT 1"})
-                    assert not result.isError
+                    assert not result.model_dump(by_alias=True)["isError"]
                 assert result.content[0].text == "Episode finished. Stop calling tools."
                 denied = await mcp.call_tool("commit_final_answer", {"answers": ["1"]})
-                assert denied.isError and "Stop calling tools" in denied.content[0].text
+                assert (
+                    denied.model_dump(by_alias=True)["isError"]
+                    and "Stop calling tools" in denied.content[0].text
+                )
 
     def cli(command, **kwargs):
         config = Path(command[command.index("--mcp-config") + 1])

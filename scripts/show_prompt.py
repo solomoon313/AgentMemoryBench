@@ -1,0 +1,55 @@
+"""Reconstruct the user input to Claude Code from a StreamICL or Chunk-RAG trace."""
+
+import argparse
+import json
+from pathlib import Path
+
+
+def reconstruct(path, tokenizer):
+    trace = json.loads(path.read_bytes())
+    checkpoints = path.parent.parent / "checkpoints"
+    record = trace.get("memory_search", {}).get("record")
+    if record is None:
+        for p in sorted(checkpoints.glob("*.done.json")):
+            candidate = json.loads(p.read_bytes())["record"]
+            if candidate.get("trace") == f"traces/{path.name}":
+                record = candidate
+                break
+    if record is None or "injected_items" not in record:
+        raise ValueError("No injection record for this trace")
+    from agentmemorybench.agents.claude_code import build_prompts
+
+    parts = []
+    for item in record.get("retrieval", []):
+        if not item["injected"]:
+            continue
+        (pos,) = item["positions"]
+        data = json.loads((checkpoints / f"{pos:06d}.done.json").read_bytes())
+        entry = next(e for e in data["entries"] if e["chunk"] == item["chunk"])
+        parts.append(entry["content"])
+    if len(parts) != record["injected_items"]:
+        raise ValueError("Incomplete injection record")
+    memory = "\n\n".join(parts)
+    if parts and record["retrieval"][0]["truncated"]:
+        from tokenizers import Tokenizer
+        from agentmemorybench.runner import pack_memory, MemoryItem
+        from hashlib import sha256
+
+        spec = json.loads((checkpoints.parent / "manifest.json").read_bytes())
+        config = spec["retrieval"]
+        path = tokenizer or Path(spec["tokenizer"])
+        if sha256(path.read_bytes()).hexdigest() != config["tokenizer_sha256"]:
+            raise ValueError("Tokenizer differs from the original run")
+        encoder = Tokenizer.from_file(str(path))
+        encoder.no_padding()
+        encoder.no_truncation()
+        memory = pack_memory([MemoryItem(memory)], encoder, config["memory_tokens"], {})
+    return build_prompts(trace["initial"]["messages"], "", memory)[1]
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("trace", type=Path)
+    parser.add_argument("--tokenizer", type=Path)
+    args = parser.parse_args()
+    print(reconstruct(args.trace, args.tokenizer))
