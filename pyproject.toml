@@ -10,6 +10,10 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
+xskill-pilot = [
+    "xskill @ git+https://github.com/SkillNerds/xskill.git@4cc4bf1f6ab8a132ee4114215588621a4278280c",
+    "agno==3.3.4", "openai==2.54.0", "httpx>=0.28,<1",
+]
 tokens = ["tokenizers>=0.20"]
 retrieval = ["agentmemorybench[tokens]", "openai>=1"]
 ace = ["agentmemorybench[retrieval]", "tokenizers==0.23.3", "numpy", "python-dotenv", "tiktoken>=0.12.0", "tenacity"]
@@ -33,5 +37,6 @@ testpaths = ["tests"]
 line-length = 100
 
 [tool.setuptools.package-data]
+"agentmemorybench.memories.xskill" = ["LICENSE", "SOURCE.md"]
 "agentmemorybench.memories.everos" = ["*.toml"]
 "agentmemorybench.memories.awm" = ["upstream/*.txt", "upstream/LICENSE", "upstream/SOURCE.md"]

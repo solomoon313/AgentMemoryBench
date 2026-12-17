@@ -6,6 +6,7 @@ __pycache__/
 .venv-everos/
 .venv-reme/
 .venv-ace/
+.venv-xskill/
 .pytest_cache/
 .ruff_cache/
 build/

@@ -568,6 +568,20 @@ examples without flushing short batches at the end. The saved induction
 output in `workflows/` allows embedding retries without repeating a successful
 model call.
 
+### B6 XSkill input pilot
+
+This standalone experiment compares four learning views of one controlled SQL
+session. It runs the upstream Agno split and clustering agents, not a benchmark
+suite. See [source and protocol](agentmemorybench/memories/xskill/SOURCE.md).
+Use a separate Python 3.13 environment and a SiliconFlow key. Running the
+comparison incurs API charges.
+
+```bash
+uv venv --python 3.13 .venv-xskill
+uv pip install --python .venv-xskill/bin/python -e '.[xskill-pilot]'
+.venv-xskill/bin/python -m scripts.compare_xskill
+```
+
 ### B7 online ACE
 
 Run the [pinned upstream ACE roles](agentmemorybench/memories/ace/SOURCE.md)
