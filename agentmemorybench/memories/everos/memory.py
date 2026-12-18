@@ -230,9 +230,18 @@ class EverOS:
             self._snapshot(event.position + 1)
             usage.snapshot_elapsed_s = round(time.monotonic() - before, 6)
         except Exception as exc:
+            from openai import APITimeoutError
+
             cause = self.failure or exc
             self._shutdown()
             self._open(event.position)
+            if isinstance(cause, APITimeoutError):
+                request = cause.request
+                read = request.extensions.get("timeout", {}).get("read")
+                raise RuntimeError(
+                    f"EverOS request timed out: {request.url.host}{request.url.path} "
+                    f"(read timeout={read}s, event={event.position})"
+                ) from cause
             siliconflow.check_account_error(cause, "EverOS")
             raise cause
 

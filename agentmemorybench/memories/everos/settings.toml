@@ -10,6 +10,9 @@ extra = {extra_body = {enable_thinking = false}}
 [llm.language]
 timeout_seconds = 110
 
+[llm.profile]
+timeout_seconds = 240
+
 [embedding]
 model = "BAAI/bge-m3"
 base_url = "http://127.0.0.1:18081/v1"

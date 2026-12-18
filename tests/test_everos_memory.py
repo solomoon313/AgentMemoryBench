@@ -11,6 +11,28 @@ from agentmemorybench.memories.everos.memory import EverOS, timeline, candidates
 from agentmemorybench.memories import retrieval
 
 
+def test_timeout_after_restore_hides_query():
+    import httpx
+    from openai import APITimeoutError
+    from unittest.mock import Mock
+
+    bank = EverOS.__new__(EverOS)
+    bank.clock = [(0, [])]
+    req = httpx.Request(
+        "POST",
+        "https://api.siliconflow.cn/v1/chat/completions?private=hidden",
+        extensions={"timeout": {"read": 240}},
+    )
+    bank.failure = APITimeoutError(request=req)
+    bank._write = Mock(side_effect=RuntimeError("provider error"))
+    bank.loop = Mock()
+    bank._shutdown, bank._open = Mock(), Mock()
+    with pytest.raises(RuntimeError, match="api.siliconflow.cn/v1/chat/completions .*240s") as err:
+        bank.update(SimpleNamespace(position=0, kind="session"), usage=MemoryUsage())
+    assert "hidden" not in str(err.value)
+    bank._open.assert_called_once_with(0)
+
+
 def test_clock():
     conversation = dict(
         sessions=[

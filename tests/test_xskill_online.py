@@ -25,6 +25,7 @@ def scripted_worker():
 
     def create(self, **kwargs):
         assert kwargs["model"] == "test-agent"
+        assert kwargs["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False
         tools = [t["function"]["name"] for t in kwargs["tools"]]
         msgs = kwargs["messages"]
         n = sum(m["role"] == "tool" for m in msgs)

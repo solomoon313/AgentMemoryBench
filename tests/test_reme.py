@@ -159,7 +159,8 @@ def test_real_workspace(tmp_path, monkeypatch):
             )
         assert not slots.acquire(False)
         assert str(self.base_url).rstrip("/") == siliconflow.LOCAL_URL
-        assert d["model"] == MODEL and options.extra_json["enable_thinking"] is False
+        assert d["model"] == MODEL
+        assert options.extra_json["chat_template_kwargs"]["enable_thinking"] is False
         if reject:
             raise openai.AuthenticationError(
                 "invalid",

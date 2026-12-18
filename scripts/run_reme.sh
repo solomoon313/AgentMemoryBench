@@ -18,4 +18,4 @@ source scripts/common.sh
 export NO_PROXY="localhost,127.0.0.1${NO_PROXY:+,$NO_PROXY}"
 export no_proxy=$NO_PROXY
 if [[ $mode == check ]]; then exec "$py" -m scripts.check_reme_memory; fi
-run_matched_batch reme b8-local "$@"
+run_matched_batch reme b8-local-v5 "$@"

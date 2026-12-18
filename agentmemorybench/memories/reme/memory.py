@@ -22,7 +22,7 @@ from ..retrieval import MODEL as EMBEDDING
 from ..timeline import timeline
 
 MODEL = siliconflow.DEFAULT_AGENT_MODEL
-PROTOCOL = "reme-0f2f673-session-dream-v4"
+PROTOCOL = "reme-0f2f673-session-dream-v5"
 TOP_K = 5
 PHASE_FIELDS = (
     "auto_memory_calls",
@@ -85,7 +85,7 @@ def provider_parameters(kw, llm):
             messages.append({**msg, "content": content} if content is not None else msg)
         kw["messages"] = messages
         kw.pop("reasoning_effort", None)
-        kw["extra_body"] = {"enable_thinking": False}
+        kw["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
         kw["max_tokens"] = kw.pop("max_completion_tokens", 4096)
     else:
         kw["encoding_format"] = "float"
@@ -98,6 +98,7 @@ def validate_reply(answer):
         raise RuntimeError(
             f"ReMe empty reply without tool calls (finish={choice.finish_reason}, "
             f"output_tokens={answer.usage.completion_tokens if answer.usage else None}, "
+            f"reasoning_chars={len(getattr(message, 'reasoning', None) or getattr(message, 'reasoning_content', None) or '')}, "
             f"extra_fields={sorted(message.model_extra or {})})"
         )
 

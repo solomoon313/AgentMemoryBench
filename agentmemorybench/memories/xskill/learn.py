@@ -35,7 +35,7 @@ def learn(root, name, info):
             max_context=32768,
             max_tokens=4096,
             temperature=0,
-            extra_body=dict(enable_thinking=False),
+            extra_body=dict(chat_template_kwargs=dict(enable_thinking=False)),
             max_retries=1,
             client_max_retries=0,
             request_timeout=90,

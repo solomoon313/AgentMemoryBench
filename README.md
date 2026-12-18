@@ -646,7 +646,8 @@ model call.
 
 ### B6 online XSkill
 
-Protocol v2 permits 20 tool calls per Agno learning agent run. The promotion
+Protocol v4 passes the thinking switch through vLLM chat template arguments.
+It permits 20 tool calls per Agno learning agent run. The promotion
 threshold stays at 10 and each learning model response allows 4,096 tokens.
 Claude Code and Docker keep their own budgets. Use a new output root for v2
 if you already started an eight-call XSkill batch.
@@ -739,7 +740,7 @@ Use a fresh output root for v3 to avoid reusing earlier completed streams.
 Use the [pinned ReMe engine](https://github.com/agentscope-ai/ReMe/tree/0f2f673494a5f601462ae470d065e9597e56e9d8).
 Setup installs only the `reme` extra in a Python 3.13 environment with MCP 2.
 The separate `claude` extra pins MCP 1 for the other baselines. Keep the existing
-Claude Code binary and local BGE-M3 service. ReMe v4 uses the local task model
+Claude Code binary and local BGE-M3 service. ReMe v5 uses the local task model
 at `http://127.0.0.1:18080/v1`. Press Enter at the ReMe prompt for the local
 placeholder or set `REME_VLLM_API_KEY`. The judge still requires its own
 SiliconFlow key. Set `--memory-jobs` to limit concurrent memory LLM requests.
@@ -762,7 +763,9 @@ Memory calls follow the agent `--model` and request disabled thinking. Writes co
 changed daily cards and created or updated digest nodes. Two alternating
 workspace snapshots retain note modification times so Auto Dream can skip
 unchanged sources after resumption. Stage runs reuse B012 plans and
-write to `online/fixed/b8-local`.
+write to `online/fixed/b8-local-v5`. This keeps v5 results separate from
+older runs where vLLM could ignore the top-level thinking switch. Only local
+learning requests set `chat_template_kwargs.enable_thinking=false`.
 
 ReMe events expose `auto_memory_*` and `auto_dream_*` in the checkpoint
 record's `cost` and in `events.jsonl`. Each phase reports `runs` (job starts),
