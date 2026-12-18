@@ -38,6 +38,25 @@ def test_tool_observation():
     )
 
 
+def test_empty_reply_is_not_an_intentional_skip():
+    from types import SimpleNamespace
+    from agentmemorybench.memories.reme.memory import validate_reply
+
+    msg = SimpleNamespace(content="", tool_calls=[], model_extra={"reasoning_content": "private"})
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(finish_reason="stop", message=msg)],
+        usage=SimpleNamespace(completion_tokens=56),
+    )
+    with pytest.raises(RuntimeError, match="output_tokens=56") as caught:
+        validate_reply(response)
+    assert "private" not in str(caught.value)
+    msg.content = "Skip this greeting"
+    validate_reply(response)
+    msg.content = None
+    msg.tool_calls = [object()]
+    validate_reply(response)
+
+
 def test_real_workspace(tmp_path, monkeypatch):
     pytest.importorskip("reme")
     import openai
@@ -74,6 +93,9 @@ def test_real_workspace(tmp_path, monkeypatch):
                 body=None,
             )
         tools = [t["function"]["name"] for t in d.get("tools", [])]
+        assert "<current-time>" not in str(d["messages"])
+        if tools == ["daily_write"]:
+            assert "2022-03-17" in str(d["messages"])
         calls.append(tools)
         message = dict(role="assistant", content='{"units":[]}')
         initial = not any(m["role"] == "tool" for m in d["messages"])

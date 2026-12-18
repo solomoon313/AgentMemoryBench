@@ -3,7 +3,7 @@
 import asyncio
 
 
-def meter_async(bank, resource, *, llm, ignore=(), configure=None):
+def meter_async(bank, resource, *, llm, ignore=(), configure=None, validate=None):
     original = resource.create
 
     async def counted(**kwargs):
@@ -17,6 +17,17 @@ def meter_async(bank, resource, *, llm, ignore=(), configure=None):
             if bank.failure:
                 raise bank.failure
             answer = await original(**kwargs)
+            usage = answer.usage
+            if llm:
+                bank.usage.add_llm(
+                    usage.prompt_tokens if usage else None,
+                    usage.completion_tokens if usage else None,
+                )
+            else:
+                bank.usage.add_embedding(usage.prompt_tokens if usage else None)
+            if validate:
+                validate(answer)
+            return answer
         except Exception as exc:
             # Some background strategies consume provider exceptions.
             if not isinstance(exc, ignore):
@@ -25,14 +36,5 @@ def meter_async(bank, resource, *, llm, ignore=(), configure=None):
         finally:
             if slots is not None:
                 slots.release()
-        usage = answer.usage
-        if llm:
-            bank.usage.add_llm(
-                usage.prompt_tokens if usage else None,
-                usage.completion_tokens if usage else None,
-            )
-        else:
-            bank.usage.add_embedding(usage.prompt_tokens if usage else None)
-        return answer
 
     resource.create = counted

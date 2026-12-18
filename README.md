@@ -729,6 +729,13 @@ token cap. Stage runs use B012 plans. B7 results live under
 
 ### B8 ReMe
 
+Protocol v3 removes AgentScope's standalone wall-clock reminder to keep
+the event date authoritative and sends single text blocks as strings.
+Replies with neither visible text nor tool calls trigger the normal retry
+policy. Explicit text skips remain valid. The synthetic check prints HTTP
+response field names, lengths and tool names without logging message bodies.
+Use a fresh output root for v3 to avoid reusing earlier completed streams.
+
 Use the [pinned ReMe engine](https://github.com/agentscope-ai/ReMe/tree/0f2f673494a5f601462ae470d065e9597e56e9d8).
 Setup installs only the `reme` extra in a Python 3.13 environment with MCP 2.
 The separate `claude` extra pins MCP 1 for the other baselines. Keep the existing

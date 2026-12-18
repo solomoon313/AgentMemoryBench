@@ -6,6 +6,7 @@ SiliconFlow Qwen3-14B for every LLM call, local BGE-M3 for vectors.
 import asyncio
 import json
 import os
+import re
 import shutil
 import time
 from datetime import datetime, timezone
@@ -21,7 +22,7 @@ from ..retrieval import MODEL as EMBEDDING
 from ..timeline import timeline
 
 MODEL = "Qwen/Qwen3-14B"
-PROTOCOL = "reme-0f2f673-session-dream-v2"
+PROTOCOL = "reme-0f2f673-session-dream-v3"
 TOP_K = 5
 
 
@@ -50,11 +51,41 @@ def messages_for(event, clock):
 def provider_parameters(kw, llm):
     """Translate AgentScope parameters for SiliconFlow and local BGE."""
     if llm:
+        # AgentScope appends a wall-clock hint overriding the historical event date.
+        # Remove only standalone time hints, preserving mixed reminders and tool results.
+        messages = []
+        for msg in kw["messages"]:
+            content = msg.get("content")
+            if isinstance(content, list) and len(content) == 1 and content[0].get("type") == "text":
+                content = content[0]["text"]
+            if (
+                msg["role"] == "user"
+                and isinstance(content, str)
+                and re.fullmatch(
+                    r"<system-reminder>Treat the following as the ground truth[^<]+"
+                    r"<current-time>[^<]+</current-time>\s*<timezone>[^<]+</timezone>\s*</system-reminder>",
+                    content.strip(),
+                )
+            ):
+                continue
+            messages.append({**msg, "content": content} if content is not None else msg)
+        kw["messages"] = messages
         kw.pop("reasoning_effort", None)
         kw["extra_body"] = {"enable_thinking": False}
         kw["max_tokens"] = kw.pop("max_completion_tokens", 4096)
     else:
         kw["encoding_format"] = "float"
+
+
+def validate_reply(answer):
+    choice = answer.choices[0]
+    message = choice.message
+    if not message.tool_calls and not (message.content or "").strip():
+        raise RuntimeError(
+            f"ReMe empty reply without tool calls (finish={choice.finish_reason}, "
+            f"output_tokens={answer.usage.completion_tokens if answer.usage else None}, "
+            f"extra_fields={sorted(message.model_extra or {})})"
+        )
 
 
 class ReMe:
@@ -135,7 +166,13 @@ class ReMe:
             client.timeout = 110
             llm = kind == "as_llm"
             resource = client.chat.completions if llm else client.embeddings
-            meter_async(self, resource, llm=llm, configure=provider_parameters)
+            meter_async(
+                self,
+                resource,
+                llm=llm,
+                configure=provider_parameters,
+                validate=validate_reply if llm else None,
+            )
 
     def _job(self, name, **kwargs):
         self.failure = None

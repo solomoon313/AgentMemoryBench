@@ -1,6 +1,8 @@
 """Run two synthetic events with live Qwen3-14B and BGE-M3, then reopen the workspace."""
 
 import os
+import json
+from unittest.mock import patch
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -81,4 +83,32 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    from openai import AsyncOpenAI
+
+    process = AsyncOpenAI._process_response
+
+    async def inspect_response(client, **kwargs):
+        result = kwargs["response"]
+        request = result.request
+        if request.url.path.endswith("/chat/completions") and result.is_success:
+            body = json.loads(request.content)
+            data = json.loads(await result.aread())
+            choice = data["choices"][0]
+            msg = choice["message"]
+            print(
+                "ReMe HTTP",
+                dict(
+                    tools=[t["function"]["name"] for t in body.get("tools", [])],
+                    finish=choice.get("finish_reason"),
+                    fields=sorted(msg),
+                    text_chars=len(msg.get("content") or ""),
+                    reasoning_chars=len(msg.get("reasoning_content") or ""),
+                    calls=[t["function"]["name"] for t in msg.get("tool_calls") or []],
+                    tokens=data.get("usage", {}).get("completion_tokens"),
+                ),
+                flush=True,
+            )
+        return await process(client, **kwargs)
+
+    with patch.object(AsyncOpenAI, "_process_response", inspect_response):
+        main()
