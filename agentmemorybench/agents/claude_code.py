@@ -227,7 +227,14 @@ def run_episode(
 
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{task}-{index}-{time.time_ns()}.json"
-    trace = {"task": task, "index": sample, "model": model, "effort": effort, "timeout_s": timeout}
+    trace = {
+        "task": task,
+        "index": sample,
+        "model": model,
+        "effort": effort,
+        "timeout_s": timeout,
+        "turns": [],
+    }
     started = time.monotonic()
     try:
         with controller.start_sample(task, sample) as session:

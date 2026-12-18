@@ -26,6 +26,15 @@ def terminal_trace(run: Path, event: dict, model: str):
     found = None
     for candidate in (run / "traces").glob(f"{task}-{event['index']}-*.json"):
         previous = json.loads(candidate.read_text(encoding="utf-8"))
+        # Older start_sample failures were saved before a session supplied turns.
+        if "error" in previous and not {
+            "session_id",
+            "turns",
+            "worker",
+            "status",
+            "reward",
+        }.intersection(previous):
+            continue
         turns = worker_turns(previous)
         last = turns[-1].get("response", {}) if turns else {}
         if previous.get("status") == "agent stopped early":

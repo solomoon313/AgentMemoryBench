@@ -14,6 +14,64 @@ from agentmemorybench.memories.xskill.trajectory import recover_from_proxy
 from scripts.audit_tokens import audit_stream
 
 
+def test_start_error_records_empty_turns(tmp_path):
+    controller = Mock()
+    controller.list_workers.return_value = {"os-std": {}}
+    controller.get_indices.return_value = [53]
+    controller.start_sample.side_effect = RuntimeError("HTTP 500")
+    with pytest.raises(RuntimeError, match="HTTP 500"):
+        event.run_episode(controller, 53, tmp_path, task="os-std", model="test")
+    trace = json.loads(next(tmp_path.glob("os-std-53-*.json")).read_bytes())
+    assert trace["turns"] == [] and "reward" not in trace
+
+
+def test_resume_os53_after_start_failures(tmp_path, monkeypatch):
+    task = dict(kind="execution", task="os-std", index=53)
+    plan = tmp_path / "manifest.json"
+    plan.write_text(json.dumps(dict(task="balanced-5", history=9, seed=3, events=[task])))
+    root = tmp_path / "run"
+    traces = root / "traces"
+    traces.mkdir(parents=True)
+    failure = "/start_sample returned HTTP 500: failed to start sample"
+    raw = json.dumps(dict(task="os-std", index=53, model="test", elapsed_s=240, error=failure))
+    old = [traces / f"os-std-53-{i}.json" for i in range(6)]
+    for path in old:
+        path.write_text(raw)
+
+    def execute(controller, index, directory, **kwargs):
+        assert index == 53 and kwargs["task"] == "os-std"
+        path = directory / "os-std-53-100.json"
+        path.write_text(
+            json.dumps(
+                dict(
+                    **task,
+                    model="test",
+                    status="completed",
+                    reward=1,
+                    elapsed_s=2,
+                    cli={},
+                    initial=dict(messages=[dict(role="user", content="task")]),
+                    turns=[
+                        dict(
+                            action=dict(role="assistant", content="answer"),
+                            response=dict(finish=True, status="completed", reward=1),
+                        )
+                    ],
+                )
+            )
+        )
+        return path
+
+    episode = Mock(side_effect=execute)
+    monkeypatch.setattr(event, "run_episode", episode)
+    runner.run_stream(plan, tmp_path, None, model="test", memory="none", resume_dir=root)
+    episode.assert_called_once()
+    record = json.loads((root / "checkpoints/000000.done.json").read_bytes())["record"]
+    assert record["index"] == 53 and record["reward"] == 1
+    assert event.terminal_trace(root, task, "test")[0].name == "os-std-53-100.json"
+    assert all(path.read_text() == raw for path in old)
+
+
 @pytest.mark.parametrize("steps", [0, 1])
 def test_resume_early_exit(tmp_path, monkeypatch, steps):
     task = dict(kind="execution", task="dbbench-std", index=1)
