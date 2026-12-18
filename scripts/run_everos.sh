@@ -18,4 +18,4 @@ source scripts/common.sh
 export NO_PROXY="localhost,127.0.0.1${NO_PROXY:+,$NO_PROXY}"
 export no_proxy=$NO_PROXY
 if [[ $mode == check ]]; then exec "$py" -m scripts.check_everos_memory; fi
-run_matched_batch everos b4 --memory-jobs 1 "$@"
+run_matched_batch everos b4-local-profile --memory-jobs 1 "$@"

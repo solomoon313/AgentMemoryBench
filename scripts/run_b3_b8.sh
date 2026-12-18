@@ -117,7 +117,7 @@ PY
 start_if_down bge_reranker 18082 cuda:1
 bash scripts/bge_reranker.sh check
 
-destinations=(b3-dated b4 b5)
+destinations=(b3-dated b4-local-profile b5)
 for m in "${methods[@]}"; do
     phase="$m setup"
     launcher="scripts/run_$m.sh"

@@ -572,7 +572,9 @@ bash scripts/run_everos.sh smoke --jobs 1 --judge-jobs 1 --memory-jobs 1
 ```
 
 The check writes two synthetic events and reopens their database. Both
-commands use paid SiliconFlow extraction. Set EVEROS_SILICONFLOW_API_KEY
+commands use paid SiliconFlow extraction. Only the Profile task (including
+regrouping) uses Qwen3.8-27B on local vLLM. Its optional
+`EVEROS_PROFILE_VLLM_API_KEY` defaults to `local`. Set EVEROS_SILICONFLOW_API_KEY
 or use the hidden prompt. The judge uses SILICONFLOW_API_KEY separately.
 The launcher defaults to one in-flight memory LLM call across the batch.
 This does not limit requests or tokens per minute.
@@ -592,7 +594,11 @@ share the same 16,384-token injection cap. The built-in agent track and
 provider reranker are disabled. Measured hook usage excludes startup probes.
 
 Use `stage1` or `stage2` in place of `smoke` to reuse the corresponding
-B012 plans. Outputs go under `/mnt/data/AgentMemoryBench/outputs/qwen38-27b/online/fixed/b4`.
+B012 plans. Outputs go under `/mnt/data/AgentMemoryBench/outputs/qwen38-27b/online/fixed/b4-local-profile`.
+Keep the original `b4` runs separate. To test the new route on a saved QA
+without modifying the run, use `python -m scripts.probe_everos_write RUN --event 71`.
+This uses a temporary copy of the preceding rolling snapshot and calls both
+providers. Run after the old batch exits and before its slots are overwritten.
 Rerun the same command to resume.
 
 ### B5 online Agent Workflow Memory

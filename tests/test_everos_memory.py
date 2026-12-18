@@ -33,6 +33,24 @@ def test_timeout_after_restore_hides_query():
     bank._open.assert_called_once_with(0)
 
 
+def test_profile_only_override(monkeypatch):
+    from agentmemorybench.memories.everos.memory import configure_llms, PROFILE_MODEL
+    from agentmemorybench import siliconflow
+
+    monkeypatch.delenv("EVEROS_PROFILE_VLLM_API_KEY", raising=False)
+    profile = SimpleNamespace(timeout_seconds=240)
+    settings = SimpleNamespace(
+        llm=SimpleNamespace(profile=profile, model="Qwen/Qwen3-14B", base_url=siliconflow.BASE_URL)
+    )
+    configure_llms(settings, "cloud-key")
+    assert settings.llm.api_key.get_secret_value() == "cloud-key"
+    assert settings.llm.base_url == siliconflow.BASE_URL and settings.llm.model == "Qwen/Qwen3-14B"
+    assert profile.api_key.get_secret_value() == "local"
+    assert profile.model == PROFILE_MODEL and profile.base_url == siliconflow.LOCAL_URL
+    assert profile.extra["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False
+    assert profile.timeout_seconds == 240
+
+
 def test_clock():
     conversation = dict(
         sessions=[

@@ -20,8 +20,20 @@ from ..metering import meter_async
 from ..timeline import timeline
 
 TOP_K = 10
-PROTOCOL = "personal-named-union-v1"
+PROTOCOL = "personal-named-union-local-profile-v2"
+PROFILE_MODEL = "Qwen/Qwen3.8-27B"
 SCOPE = dict(app_id="amb", project_id="stream")
+
+
+def configure_llms(settings, key):
+    from pydantic import SecretStr
+
+    settings.llm.api_key = SecretStr(key)
+    profile = settings.llm.profile
+    profile.model = PROFILE_MODEL
+    profile.base_url = siliconflow.LOCAL_URL
+    profile.api_key = SecretStr(os.getenv("EVEROS_PROFILE_VLLM_API_KEY", "").strip() or "local")
+    profile.extra = {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}}
 
 
 def candidates(owners, results):
@@ -92,14 +104,14 @@ class EverOS:
         from everos.config.settings import Settings
         from everos.entrypoints.api.app import create_app
         from everos.service.bootstrap import build_application, build_providers
-        from pydantic import SecretStr
 
         previous = os.environ.get("EVEROS_ROOT")
         os.environ["EVEROS_ROOT"] = str(self.root)
         try:
             settings = Settings()
-            settings.llm.api_key = SecretStr(self.key)
+            configure_llms(settings, self.key)
             providers = build_providers(settings)
+            self.profile_client = providers.llms.profile._client
             self.app = build_application(settings, providers=providers)
         finally:
             if previous is None:
@@ -242,7 +254,16 @@ class EverOS:
                     f"EverOS request timed out: {request.url.host}{request.url.path} "
                     f"(read timeout={read}s, event={event.position})"
                 ) from cause
-            siliconflow.check_account_error(cause, "EverOS")
+            if (
+                getattr(getattr(cause, "request", None), "url", None)
+                and cause.request.url.host == "127.0.0.1"
+            ):
+                if getattr(cause, "status_code", None) in (401, 403):
+                    raise siliconflow.AccountPaused(
+                        "EverOS: local service rejected credentials"
+                    ) from cause
+            else:
+                siliconflow.check_account_error(cause, "EverOS")
             raise cause
 
     def search(self, query: MemoryQuery, *, usage: MemoryUsage):
