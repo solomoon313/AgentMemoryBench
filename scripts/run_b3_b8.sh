@@ -4,8 +4,20 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 case ${1:-} in
     smoke|all) mode=$1 ;;
-    *) echo "Usage: bash scripts/run_b3_b8.sh smoke|all"; exit 2 ;;
+    *) echo "Usage: bash scripts/run_b3_b8.sh smoke [METHOD ...] | all"; exit 2 ;;
 esac
+shift
+methods=(mem0 everos awm xskill ace reme)
+if (( $# )); then
+    [[ $mode == smoke ]] || { echo "Method selection requires smoke"; exit 2; }
+    for m in "$@"; do
+        case "$m" in
+            mem0|everos|awm|xskill|ace|reme) ;;
+            *) echo "Unknown method: $m"; exit 2 ;;
+        esac
+    done
+    methods=("$@")
+fi
 source scripts/common.sh
 export NO_PROXY="localhost,127.0.0.1${NO_PROXY:+,$NO_PROXY}"
 export no_proxy=$NO_PROXY
@@ -104,7 +116,6 @@ PY
 start_if_down bge_reranker 18082 cuda:1
 bash scripts/bge_reranker.sh check
 
-methods=(mem0 everos awm xskill ace reme)
 destinations=(b3-dated b4 b5)
 for m in "${methods[@]}"; do
     phase="$m setup"
@@ -138,7 +149,7 @@ for m in "${methods[@]}"; do
     verify "$qa/$m/smoke" 2 8
     date -Is > "$qa/$m/smoke.ok"
 done
-echo "PASS B3-B8"
+echo "PASS smoke: ${methods[*]}"
 if [[ $mode == smoke ]]; then exit 0; fi
 
 for i in 0 1 2; do
