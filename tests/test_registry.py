@@ -12,6 +12,20 @@ from agentmemorybench.execution import event
 from agentmemorybench.memories.registry import METHODS, Method, settings_for
 
 
+def test_xskill_learning_budget(tmp_path):
+    options = settings_for("xskill", None, 16384, "local")["xskill"]
+    assert options["tool_call_limit"] == 20 and options["threshold"] == 10
+    args = SimpleNamespace(
+        memory=["xskill"], tokenizer=None, memory_tokens=16384, embedding_backend="local"
+    )
+    batch.freeze_methods(tmp_path, {}, args)
+    saved = json.loads((tmp_path / "methods.json").read_bytes())
+    saved["xskill"]["settings"]["xskill"]["tool_call_limit"] = 8
+    (tmp_path / "methods.json").write_text(json.dumps(saved))
+    with pytest.raises(ValueError, match="Memory settings"):
+        batch.freeze_methods(tmp_path, {}, args)
+
+
 def test_legacy_batch_binds_tokenizer_before_starting_new_streams(tmp_path):
     tokenizer = tmp_path / "tokenizer.json"
     tokenizer.write_bytes(b"original")

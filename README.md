@@ -646,6 +646,11 @@ model call.
 
 ### B6 online XSkill
 
+Protocol v2 permits 20 tool calls per Agno learning agent run. The promotion
+threshold stays at 10 and each learning model response allows 4,096 tokens.
+Claude Code and Docker keep their own budgets. Use a new output root for v2
+if you already started an eight-call XSkill batch.
+
 Use the existing Claude Code installation and an isolated Python 3.13
 environment. The check runs the upstream Agno agents with scripted provider
 replies. Smoke and stage runs call SiliconFlow and the local task model.

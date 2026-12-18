@@ -43,8 +43,8 @@ one record with the mean TaskAgent UX score for the episode. Model-reported
 names remain in the atom records. No description optimization or traffic
 split runs. An accepted staging change merges into main immediately.
 
-Qwen3-14B runs through the original Agno factory. The same eight-tool limit
-as the pilot applies to each learning agent run. This limit does not apply to
+Qwen3-14B runs through the original Agno factory. AMB v2 allows 20 tool calls
+per learning agent run (split, cluster, edit). This limit does not apply to
 the task-solving Claude process. A memory slot covers a serial learning pass
 with a 600-second timeout. Failed updates roll back to the previous snapshot.
 Successful updates save the skill repositories, candidates, atoms and
@@ -68,9 +68,10 @@ All variants append the same scalar environment feedback and keep the same
 catalog containing sql-extrema. Each starts with a fresh AtomTaskStore,
 candidate buffer and skill repository. The official Agno factory runs
 TaskAgent and process_atom_task (TaskClusterAgent) serially with Qwen3-14B,
-temperature zero, thinking disabled, an eight-tool limit per agent run and
+temperature zero, thinking disabled, a 20-call limit per agent run and
 no Agno run retries. The standalone pilot stops before SkillEditAgent.
-Scores and skill usage are model reports, not ground truth.
+Earlier pilot results used eight calls per run. The new pilot uses a separate
+output directory. Scores and skill usage are model reports, not ground truth.
 
 From the checkout, install the xskill-pilot extra in an isolated Python 3.13
 environment. Run `python -m scripts.compare_xskill --output outputs/my-pilot`.

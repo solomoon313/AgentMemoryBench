@@ -16,9 +16,9 @@ from ..base import MemoryEvent, MemoryUsage
 from .trajectory import convert, recover_from_proxy
 
 REVISION = "4cc4bf1f6ab8a132ee4114215588621a4278280c"
-PROTOCOL = "xskill-native-online-v1"
+PROTOCOL = "xskill-native-online-v2"
 MODEL = "Qwen/Qwen3-14B"
-TOOL_LIMIT = 8
+TOOL_LIMIT = 20
 
 
 class XSkill:

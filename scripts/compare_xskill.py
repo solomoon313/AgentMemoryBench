@@ -8,9 +8,9 @@ from getpass import getpass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from agentmemorybench.memories.xskill.memory import MODEL, TOOL_LIMIT
 from agentmemorybench.memories.xskill.trajectory import convert
 
-MODEL = "Qwen/Qwen3-14B"
 SKILL = "sql-extrema"
 
 
@@ -51,13 +51,18 @@ def trial(view, root, config, output):
     def factory(stage):
         return partial(
             make_default_factory(config, stage=stage, spill_root=spill),
-            tool_call_limit=8,
+            tool_call_limit=TOOL_LIMIT,
             retries=0,
         )
 
     split = TaskAgent(agno_agent_factory=factory("split"), store=store, skill_dir=skills)
     atoms = split.run(traj_id=path.stem, traj_path=path)
-    result = dict(view=view, queries=_extract_user_queries(md.splitlines()), atoms=[])
+    result = dict(
+        view=view,
+        tool_call_limit=TOOL_LIMIT,
+        queries=_extract_user_queries(md.splitlines()),
+        atoms=[],
+    )
     for atom in atoms:
         row = dict(
             start=atom.offset_start,
@@ -90,7 +95,9 @@ def trial(view, root, config, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=Path("outputs/xskill-abcd-bounded"))
+    parser.add_argument(
+        "--output", type=Path, default=Path(f"outputs/xskill-abcd-limit{TOOL_LIMIT}")
+    )
     args = parser.parse_args()
     args.output.mkdir(exist_ok=True, parents=True)
     key = os.environ.get("XSKILL_SILICONFLOW_API_KEY") or getpass("XSkill SiliconFlow key: ")
@@ -115,6 +122,8 @@ def main():
         for view in "ABCD":
             dest = args.output / f"{view}.json"
             if dest.exists():
+                if json.loads(dest.read_bytes()).get("tool_call_limit") != TOOL_LIMIT:
+                    raise SystemExit("Incompatible XSkill pilot budget. Choose a fresh --output.")
                 continue
             print("Running", view, flush=True)
             try:
