@@ -221,3 +221,4 @@ class Event:
                 item.update(bank.checkpoint(observation, update))
             path = self.checkpoints / f"{self.position:06d}.done.json"
             path.write_text(json.dumps(item, ensure_ascii=False), encoding="utf-8")
+            return item

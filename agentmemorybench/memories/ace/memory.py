@@ -10,7 +10,7 @@ from ..retrieval import history_text
 from . import REVISION
 
 MODEL = "Qwen/Qwen3-14B"
-PROTOCOL = "ace-online-no-gt-v2"
+PROTOCOL = "ace-online-no-gt-v3"
 
 
 class ACE:
@@ -117,7 +117,7 @@ class ACE:
             (reflection, tags), _ = self._call(
                 self.reflector.reflect,
                 usage,
-                question=question,
+                question="Observed conversation session." if event.kind == "session" else question,
                 reasoning_trace=interaction,
                 predicted_answer=predicted or "Not provided",
                 ground_truth=None,

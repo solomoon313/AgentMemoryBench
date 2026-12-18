@@ -292,6 +292,45 @@ from memory. An unfinished Docker episode starts again from its original
 sample ID in a fresh session. The next event waits
 until the current one completes.
 
+### E8 memory snapshots
+
+Both stages automatically retain five points in each resumable stream's
+`snapshots/manifest.json`. The cutoff at fraction f is the event that
+commits target ceil(f × N), counting QA and execution only. Session updates
+are included in the prefix. The 100% point also includes trailing sessions.
+Short smoke runs can have multiple percentages at the same event.
+
+No Memory records just the cutoff. StreamICL, Chunk-RAG and AWM reference
+the ordered checkpoint prefix (including pending AWM candidates). ACE
+references the corresponding playbook. Mem0, EverOS, XSkill and ReMe copy
+the matching rolling archive into `snapshots/020/state.zip` through
+`snapshots/100/state.zip`. Keep the original manifest and referenced files.
+Resume checks committed boundaries before continuing. An overwritten slot
+cannot substitute for a missing historical archive.
+
+For an existing B012 suite, run these commands after the launcher exits.
+The first fills missing points for complete rows in `summary.csv`. The
+second checks counts and state hashes without writing. Both also accept
+one completed run directory. Neither command calls a model or reruns tasks.
+
+```bash
+base=/mnt/data/AgentMemoryBench/outputs/qwen38-27b/online/fixed/b012
+python -m scripts.snapshots "$base/stage1" --backfill
+python -m scripts.snapshots "$base/stage1"
+```
+
+Use `stage2` for the other suite. For each fully completed B012 stage
+expect 90 streams and 450 points. For old data the first backfill records
+the state available today. Its checksum cannot verify earlier provenance.
+
+The Python context manager `agentmemorybench.snapshots.snapshot_view(ctx, 40)`
+opens a disposable view at 40% using the stream's method dependencies.
+It yields a search callable bound to that cutoff, or the published skill
+directory for XSkill. Use a fresh view per replay target. The view exposes
+no update hook. Replay sampling and scoring are separate from snapshot capture.
+
+### Batch results
+
 At batch end, `summary.csv` lists one row per stream. Only streams with
 `cost.json` contribute measurements. Incomplete rows have blank metrics.
 Resumed totals cover completed events and any reused answer, excluding
@@ -673,10 +712,11 @@ bash scripts/run_ace.sh smoke --jobs 1 --judge-jobs 1 --memory-jobs 1
 ```
 
 Session, QA and execution each run Reflector and Curator in order.
-In ACE v2, only fully injected bullets can receive helpful/harmful credit.
+In ACE v3 the Reflector receives each session transcript once, in the interaction
+field. Curator retains the original context. Only fully injected bullets can receive helpful/harmful credit.
 Sessions carry no such credit. Inspect `visible_ids` and `tags` in each
 `playbook/*.reflection.json` to audit attribution. Curator sees the full book.
-Use a fresh output directory for v2 if you have v1 runs.
+Use a fresh output directory for v3 if you have older ACE runs.
 One playbook per stream is injected before QA and execution. No embedding
 or reranker service is needed. The tokenizer enforces the common 16,384
 token cap. Stage runs use B012 plans. B7 results live under

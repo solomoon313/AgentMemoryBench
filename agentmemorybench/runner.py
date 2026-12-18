@@ -21,6 +21,7 @@ from .memories import retrieval
 from .memories.budget import DEFAULT_BUDGET
 from .memories.registry import MEMORIES, METHODS, settings_for
 from .memories.runtime import StreamContext
+from .snapshots import Snapshots
 
 
 def run_stream(
@@ -76,6 +77,11 @@ def run_stream(
     if completed is None:
         return run
     checkpoints = run / "checkpoints" if resume_dir is not None else None
+    snapshots = Snapshots(run) if checkpoints else None
+    if snapshots:
+        # Replay committed boundaries before opening a bank that consumes its entries.
+        for item in completed:
+            snapshots.record(item)
     total_events = len(plan["events"])
     print(f"Run: {run} | saved events {len(completed)}/{total_events}", flush=True)
     if progress:
@@ -158,7 +164,9 @@ def run_stream(
                     print(json.dumps(current.score, ensure_ascii=False), file=scored, flush=True)
                 result = f"reward={record['reward']:g}" if judge else "ungraded"
                 print(f"QA {event['qa_id']} | {result}", flush=True)
-            current.commit(bank, stream_started)
+            item = current.commit(bank, stream_started)
+            if snapshots:
+                snapshots.record(item)
             publish(record)
             if checkpoints:
                 print(

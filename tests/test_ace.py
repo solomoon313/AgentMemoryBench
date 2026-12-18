@@ -111,7 +111,9 @@ def test_same_pipeline(adapter):
             assert usage.actual_writes == int(i == 0)
             assert "expert analyst" in calls[-2] and "master curator" in calls[-1]
             assert "Ground Truth" not in calls[-2]
-        assert "Not provided" in calls[0] and "James likes Orchard" in calls[0]
+        assert "Not provided" in calls[0] and "Observed conversation session." in calls[0]
+        assert calls[0].count("James likes Orchard") == 1
+        assert "James likes Orchard" in calls[1]
         assert "Reward: 1" in calls[2] and "Reward: 0" in calls[4]
         assert "permission denied" in calls[4]
         q = MemoryQuery(3, "kg-std", "query")
@@ -160,6 +162,14 @@ def test_resume_curator(adapter, monkeypatch):
     cost = json.loads((root / "cost.json").read_text())["total"]
     assert cost["memory_llm_calls"] == 4 and cost["embedding_calls"] == 0
     assert cost["memory_llm_tokens"] == 68 and cost["actual_writes"] == 1
+    from agentmemorybench.memories.runtime import StreamContext
+    from agentmemorybench.snapshots import snapshot_view
+
+    view = StreamContext(root, [], None, "local", ctx.slots, {}, ctx.run, 16384)
+    with snapshot_view(view, 100) as search:
+        hits = search(MemoryQuery(0, "locomo", "Where?"), usage=MemoryUsage())
+        assert "Orchard" in hits[0].content
+    assert len(calls) == 5
 
 
 def test_auth(adapter):

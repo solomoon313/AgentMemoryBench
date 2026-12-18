@@ -22,7 +22,10 @@ embedding-based bullet analyzer is disabled.
   Missing predictions and feedback are marked unavailable. No reference
   answers or private judge explanations are passed. The generator does not
   report bullet IDs. Visibility establishes eligibility, not actual use.
-- Protocol v2 saves the injected character count with the event and the eligible
+- In v3 the Reflector receives the session transcript once, in the interaction
+  field, with "Observed conversation session." as the question. Curator keeps
+  the original dialogue as its context. QA and execution inputs are unchanged.
+- Since v2 the adapter saves the injected character count with the event and the eligible
   IDs in the reflection file. A clipped bullet is excluded. Session events
   have no eligible IDs. Tags outside the eligible set are removed before
   updating counters and passing the reflection to Curator. Curator still

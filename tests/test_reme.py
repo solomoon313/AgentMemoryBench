@@ -162,3 +162,24 @@ def test_real_workspace(tmp_path, monkeypatch):
                 usage=MemoryUsage(),
             )
         assert bank.search(query, usage=MemoryUsage()) == hits
+    reject = False
+    from agentmemorybench.snapshots import Snapshots, snapshot_view
+    from agentmemorybench.memories.runtime import StreamContext
+
+    plan = dict(
+        memory="reme", model="test", task="db", seed=1, history=6, events=[*events, dict(kind="qa")]
+    )
+    (tmp_path / "manifest.json").write_text(json.dumps(plan))
+    (tmp_path / "conversations.jsonl").write_text(
+        json.dumps(dict(conversation, conversation_idx=6))
+    )
+    with closing(ReMe(tmp_path, 1, slots, conversation, plan["events"])) as bank:
+        bank.update(
+            MemoryEvent(1, "locomo", "qa", [dict(role="user", content="Hi")], 0),
+            usage=MemoryUsage(),
+        )
+        hits = bank.search(query, usage=MemoryUsage())
+    Snapshots(tmp_path).record(dict(record=dict(position=1)))
+    ctx = StreamContext(tmp_path, [], None, "local", slots, {}, tmp_path, 16384)
+    with snapshot_view(ctx, 100) as search:
+        assert search(query, usage=MemoryUsage()) == hits

@@ -313,3 +313,10 @@ def test_runner_resumes_mem0_write_without_regrading(tmp_path, services, monkeyp
     )
     assert memory_slots.__enter__.call_count == memory_slots.__exit__.call_count == 4
     judge_slots.__enter__.assert_not_called()
+    from agentmemorybench.memories.runtime import StreamContext
+    from agentmemorybench.snapshots import snapshot_view
+
+    view = StreamContext(run, [], None, "local", memory_slots, {}, tmp_path, 16384)
+    with snapshot_view(view, 100) as search:
+        assert search(MemoryQuery(0, "locomo", "Which pet?"), usage=MemoryUsage())
+    assert grades == ["a"] and len(answers) == 1

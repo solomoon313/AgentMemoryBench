@@ -276,6 +276,16 @@ def test_resume_after_embedding_failure(tmp_path, service, monkeypatch):
     assert cost["memory_llm_tokens"] == 125 and cost["embedding_tokens"] == 14
     assert cost["actual_writes"] == 1 and cost["update_calls"] == 6
     assert cost["search_calls"] == 5
+    from agentmemorybench.memories.runtime import StreamContext
+    from agentmemorybench.snapshots import snapshot_view
+
+    ctx = StreamContext(root, [], None, "local", None, {}, tmp_path, 16384)
+    query = MemoryQuery(0, "locomo", "maximum")
+    with snapshot_view(ctx, 60) as search:
+        assert not search(query, usage=MemoryUsage())
+    with snapshot_view(ctx, 80) as search:
+        assert search(query, usage=MemoryUsage())[0].source_positions == (0, 1, 2, 3, 4)
+    assert service.call_count == 1
     assert siliconflow.redact("key test-memory") == "key [redacted]"
 
 
