@@ -1,6 +1,6 @@
 """B8. ReMe Auto Memory + session-boundary Auto Dream + hybrid Search.
 
-SiliconFlow Qwen3-14B for every LLM call, local BGE-M3 for vectors.
+Local task model for every LLM call, local BGE-M3 for vectors.
 """
 
 import asyncio
@@ -21,8 +21,8 @@ from ..retrieval import ENDPOINTS, history_text
 from ..retrieval import MODEL as EMBEDDING
 from ..timeline import timeline
 
-MODEL = "Qwen/Qwen3-14B"
-PROTOCOL = "reme-0f2f673-session-dream-v3"
+MODEL = siliconflow.DEFAULT_AGENT_MODEL
+PROTOCOL = "reme-0f2f673-session-dream-v4"
 TOP_K = 5
 
 
@@ -49,7 +49,7 @@ def messages_for(event, clock):
 
 
 def provider_parameters(kw, llm):
-    """Translate AgentScope parameters for SiliconFlow and local BGE."""
+    """Translate AgentScope parameters for local vLLM and BGE."""
     if llm:
         # AgentScope appends a wall-clock hint overriding the historical event date.
         # Remove only standalone time hints, preserving mixed reminders and tool results.
@@ -89,7 +89,8 @@ def validate_reply(answer):
 
 
 class ReMe:
-    def __init__(self, run, completed, slots, conversation, events):
+    def __init__(self, run, completed, slots, conversation, events, *, model=MODEL):
+        self.model = model
         self.clock = timeline(conversation, events)
         self.boundaries = {i - 1 for i, e in enumerate(events) if i and e["kind"] == "session"}
         self.boundaries.add(len(events) - 1)
@@ -128,8 +129,8 @@ class ReMe:
                 agent_wrapper=dict(default=dict(model_config=dict(max_retries=0))),
                 as_llm=dict(
                     default=dict(
-                        model=MODEL,
-                        credential=dict(api_key=self.key, base_url=siliconflow.BASE_URL),
+                        model=self.model,
+                        credential=dict(api_key=self.key, base_url=siliconflow.LOCAL_URL),
                         stream=False,
                         max_retries=0,
                         parameters=dict(max_tokens=4096, temperature=0, thinking_enable=False),

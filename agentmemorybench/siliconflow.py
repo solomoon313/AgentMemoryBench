@@ -6,7 +6,10 @@ from getpass import getpass
 BASE_URL = "https://api.siliconflow.cn/v1"
 MEM0_KEY = "MEM0_SILICONFLOW_API_KEY"
 AWM_KEY = "AWM_SILICONFLOW_API_KEY"
-REME_KEY = "REME_SILICONFLOW_API_KEY"
+LOCAL_ROLES = {"ReMe", "XSkill"}
+LOCAL_URL = "http://127.0.0.1:18080/v1"
+DEFAULT_AGENT_MODEL = "Qwen/Qwen3.8-27B"
+REME_KEY = "REME_VLLM_API_KEY"
 EVEROS_KEY = "EVEROS_SILICONFLOW_API_KEY"
 
 
@@ -17,11 +20,16 @@ class AccountPaused(RuntimeError):
 def key_name(role: str) -> str:
     if role in {"Judge", "Embedding"}:
         return "SILICONFLOW_API_KEY"
+    if role in LOCAL_ROLES:
+        return f"{role.upper()}_VLLM_API_KEY"
     return f"{role.upper()}_SILICONFLOW_API_KEY"
 
 
 def api_key(role: str) -> str:
     env = key_name(role)
+    if role in LOCAL_ROLES:
+        key = os.getenv(env) or getpass(f"{role} local vLLM API key (hidden, Enter for local): ")
+        return key.strip() or "local"
     key = os.getenv(env) or getpass(f"{role} SiliconFlow API key (hidden): ")
     if not key.strip():
         raise SystemExit(f"{env} is required.")
@@ -30,6 +38,10 @@ def api_key(role: str) -> str:
 
 def check_account_error(cause, role):
     status = getattr(cause, "status_code", None)
+    if role in LOCAL_ROLES:
+        if status in (401, 403):
+            raise AccountPaused(f"{role}: local vLLM rejected the API key") from cause
+        return
     if status == 401:
         raise AccountPaused(f"{role}: SiliconFlow rejected the API key") from cause
     if status in (400, 402, 403):
@@ -58,6 +70,8 @@ def check_account_error(cause, role):
 
 def redact(message: str) -> str:
     for name, key in os.environ.items():
-        if key and (name.endswith("SILICONFLOW_API_KEY") or name == "ANTHROPIC_API_KEY"):
+        if key and (
+            name.endswith(("SILICONFLOW_API_KEY", "_VLLM_API_KEY")) or name == "ANTHROPIC_API_KEY"
+        ):
             message = message.replace(key, "[redacted]")
     return message

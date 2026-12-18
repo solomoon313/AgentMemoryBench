@@ -154,7 +154,7 @@ def test_matched_protocol(tmp_path, monkeypatch):
 
 
 def test_xskill_resume_missing_native_log(tmp_path, monkeypatch):
-    monkeypatch.setenv("XSKILL_SILICONFLOW_API_KEY", "stub")
+    monkeypatch.setenv("XSKILL_VLLM_API_KEY", "stub")
     plan = tmp_path / "manifest.json"
     task = dict(kind="execution", task="dbbench-std", index=0)
     plan.write_text(json.dumps(dict(task="db", seed=1, history=6, events=[task])))

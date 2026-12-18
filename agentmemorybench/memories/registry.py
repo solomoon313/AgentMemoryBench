@@ -6,6 +6,7 @@ from dataclasses import KW_ONLY, dataclass, field
 from hashlib import sha256
 from typing import Callable, Literal
 
+from .. import siliconflow
 from . import retrieval, runtime
 from .ace import memory as ace
 from .awm import memory as awm
@@ -117,7 +118,8 @@ METHODS = {
         options=dict(
             protocol=xskill.PROTOCOL,
             revision=xskill.REVISION,
-            model=xskill.MODEL,
+            model_source="agent",
+            base_url=siliconflow.LOCAL_URL,
             agno="3.3.4",
             skill_opt=False,
             canary=False,
@@ -146,14 +148,15 @@ METHODS = {
     ),
     "reme": Method(
         "retrieval",
-        lambda ctx: ctx.workspace(reme.ReMe),
+        lambda ctx: ctx.workspace(reme.ReMe, model=ctx.plan["model"]),
         top_k=reme.TOP_K,
         role="ReMe",
         venv=".venv-reme",
         local_only=True,
         options=dict(
             protocol=reme.PROTOCOL,
-            extractor=reme.MODEL,
+            model_source="agent",
+            base_url=siliconflow.LOCAL_URL,
             temperature=0,
             enable_thinking=False,
             embedding_dims=1024,

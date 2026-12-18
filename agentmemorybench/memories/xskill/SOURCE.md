@@ -43,7 +43,8 @@ one record with the mean TaskAgent UX score for the episode. Model-reported
 names remain in the atom records. No description optimization or traffic
 split runs. An accepted staging change merges into main immediately.
 
-Qwen3-14B runs through the original Agno factory. AMB v2 allows 20 tool calls
+AMB v3 runs the task model through the original Agno factory using local
+vLLM. As in v2, each learning agent is allowed 20 tool calls
 per learning agent run (split, cluster, edit). This limit does not apply to
 the task-solving Claude process. A memory slot covers a serial learning pass
 with a 600-second timeout. Failed updates roll back to the previous snapshot.
@@ -67,7 +68,7 @@ marked VIOLET-73, which was never executed. No private user data is needed.
 All variants append the same scalar environment feedback and keep the same
 catalog containing sql-extrema. Each starts with a fresh AtomTaskStore,
 candidate buffer and skill repository. The official Agno factory runs
-TaskAgent and process_atom_task (TaskClusterAgent) serially with Qwen3-14B,
+TaskAgent and process_atom_task (TaskClusterAgent) serially with local Qwen3.8-27B,
 temperature zero, thinking disabled, a 20-call limit per agent run and
 no Agno run retries. The standalone pilot stops before SkillEditAgent.
 Earlier pilot results used eight calls per run. The new pilot uses a separate
@@ -75,6 +76,6 @@ output directory. Scores and skill usage are model reports, not ground truth.
 
 From the checkout, install the xskill-pilot extra in an isolated Python 3.13
 environment. Run `python -m scripts.compare_xskill --output outputs/my-pilot`.
-This sends the fixture and agent prompts to SiliconFlow. Enter the key at
-the hidden prompt or set XSKILL_SILICONFLOW_API_KEY. Use a fresh output
+This sends the fixture and agent prompts to local vLLM. Press Enter at
+the hidden prompt or set XSKILL_VLLM_API_KEY. Use a fresh output
 directory for a new trial. Existing group results are skipped.

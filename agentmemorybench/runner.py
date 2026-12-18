@@ -97,7 +97,7 @@ def run_stream(
         else nullcontext() as grade,
         method.open(
             StreamContext(
-                run, completed, encoder, embedding_backend, memory_slots, plan, data, memory_tokens
+                run, completed, encoder, embedding_backend, memory_slots, spec, data, memory_tokens
             )
         ) as bank,
         (run / "scored.jsonl").open("w", encoding="utf-8") if judge else nullcontext() as scored,

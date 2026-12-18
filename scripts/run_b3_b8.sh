@@ -37,6 +37,7 @@ read_key() {
             read -rs -p "$name (hidden): " key
             echo
         fi
+        if [[ $name == *_VLLM_API_KEY && -z $key ]]; then key=local; fi
         [[ -n $key ]] || { echo "Missing $name"; return 1; }
         keys[$name]=$key
     fi
@@ -133,6 +134,7 @@ for m in "${methods[@]}"; do
     phase="$m check"
     echo "=== $phase ==="
     key="${m^^}_SILICONFLOW_API_KEY"
+    if [[ $m == reme || $m == xskill ]]; then key="${m^^}_VLLM_API_KEY"; fi
     read_key "$key"
     if [[ ! -s $qa/$m/check.ok ]]; then
         export "$key=${keys[$key]}"

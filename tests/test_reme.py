@@ -85,6 +85,7 @@ def test_real_workspace(tmp_path, monkeypatch):
                 )
             )
         assert not slots.acquire(False)
+        assert str(self.base_url).rstrip("/") == siliconflow.LOCAL_URL
         assert d["model"] == MODEL and options.extra_json["enable_thinking"] is False
         if reject:
             raise openai.AuthenticationError(
@@ -189,7 +190,7 @@ def test_real_workspace(tmp_path, monkeypatch):
     from agentmemorybench.memories.runtime import StreamContext
 
     plan = dict(
-        memory="reme", model="test", task="db", seed=1, history=6, events=[*events, dict(kind="qa")]
+        memory="reme", model=MODEL, task="db", seed=1, history=6, events=[*events, dict(kind="qa")]
     )
     (tmp_path / "manifest.json").write_text(json.dumps(plan))
     (tmp_path / "conversations.jsonl").write_text(

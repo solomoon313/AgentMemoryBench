@@ -104,7 +104,7 @@ def test_archived_slots(tmp_path, memory, monkeypatch):
     with ZipFile(tmp_path / "snapshots/020/state.zip") as z:
         assert z.read("completed") == b"1"
     if memory == "xskill":
-        monkeypatch.setenv("XSKILL_SILICONFLOW_API_KEY", "stub")
+        monkeypatch.setenv("XSKILL_VLLM_API_KEY", "stub")
         with snapshot_view(context(tmp_path), 20) as skills:
             assert (skills / "example/SKILL.md").read_text() == "version 1"
             (skills / "example/SKILL.md").write_text("changed")

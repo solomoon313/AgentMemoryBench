@@ -299,7 +299,7 @@ def test_memory_keys_prompt_once_per_pending_batch(tmp_path, monkeypatch, method
     monkeypatch.setattr(locomo, "SRC", tmp_path)
     (tmp_path / "evaluate.py").touch()
     monkeypatch.setenv("SILICONFLOW_API_KEY", "")
-    monkeypatch.setenv(f"{method.upper()}_SILICONFLOW_API_KEY", "")
+    monkeypatch.setenv(batch.siliconflow.key_name(role), "")
     monkeypatch.setattr("agentmemorybench.status.hardware", lambda: [])
     prompts = []
     monkeypatch.setattr(
@@ -332,7 +332,7 @@ def test_memory_keys_prompt_once_per_pending_batch(tmp_path, monkeypatch, method
     assert run.call_args.kwargs["memory_jobs"] == 2
     assert locomo.judge_api_key() == "Judge-secret"
     assert batch.siliconflow.api_key(role) == role + "-secret"
-    monkeypatch.delenv(f"{method.upper()}_SILICONFLOW_API_KEY")
+    monkeypatch.delenv(batch.siliconflow.key_name(role))
     monkeypatch.setattr(sys, "argv", [*args, "--resume", slug])
     batch.main()
     assert prompts == ["Judge", role]

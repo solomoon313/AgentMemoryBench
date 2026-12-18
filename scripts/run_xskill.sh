@@ -17,4 +17,4 @@ if [[ $mode == check ]]; then
     "$py" -c "import xskill, agno"
     exec "$py" -m pytest -q tests/test_xskill_trajectory.py tests/test_xskill_online.py
 fi
-run_matched_batch xskill b6 --memory-jobs 1 "$@"
+run_matched_batch xskill b6-local "$@"

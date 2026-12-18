@@ -24,6 +24,7 @@ def scripted_worker():
     from agentmemorybench.memories.xskill import learn
 
     def create(self, **kwargs):
+        assert kwargs["model"] == "test-agent"
         tools = [t["function"]["name"] for t in kwargs["tools"]]
         msgs = kwargs["messages"]
         n = sum(m["role"] == "tool" for m in msgs)
@@ -114,7 +115,7 @@ def scripted_worker():
 
 def test_online_evolution(tmp_path, monkeypatch):
     pytest.importorskip("xskill")
-    monkeypatch.setenv("XSKILL_SILICONFLOW_API_KEY", "stub")
+    monkeypatch.setenv("XSKILL_VLLM_API_KEY", "stub")
     run = subprocess.run
 
     def local(cmd, **kwargs):
@@ -123,7 +124,9 @@ def test_online_evolution(tmp_path, monkeypatch):
         return result
 
     monkeypatch.setattr(subprocess, "run", local)
-    ctx = SimpleNamespace(run=tmp_path, completed=[], slots=BoundedSemaphore(1))
+    ctx = SimpleNamespace(
+        run=tmp_path, completed=[], slots=BoundedSemaphore(1), plan={"model": "test-agent"}
+    )
     raw = Path(__file__).parent / "fixtures/xskill_sql.jsonl"
     with closing(XSkill(ctx)) as bank:
         usage = MemoryUsage()

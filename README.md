@@ -653,7 +653,7 @@ if you already started an eight-call XSkill batch.
 
 Use the existing Claude Code installation and an isolated Python 3.13
 environment. The check runs the upstream Agno agents with scripted provider
-replies. Smoke and stage runs call SiliconFlow and the local task model.
+replies. Smoke and stage runs use the task model for learning and SiliconFlow for judging.
 
 ```bash
 bash scripts/run_xskill.sh setup
@@ -661,9 +661,10 @@ bash scripts/run_xskill.sh check
 bash scripts/run_xskill.sh smoke --jobs 1 --judge-jobs 1 --memory-jobs 1
 ```
 
-Enter the judge and XSkill keys separately. The memory key can also be set
-via `XSKILL_SILICONFLOW_API_KEY`. Stage runs reuse frozen B012 schedules.
-B6 writes under `online/fixed/b6`. Repeat the original command to resume.
+Enter the SiliconFlow judge key separately. Press Enter at the XSkill prompt
+for local vLLM, or set `XSKILL_VLLM_API_KEY`. Each `--memory-jobs` slot covers
+one serial learning process. Stage runs reuse frozen B012 schedules.
+B6 writes under `online/fixed/b6-local`. Repeat the original command to resume.
 
 Each stream starts with no skills. Claude Code discovers published skills in
 its isolated workspace. XSkill prefers the native `.jsonl` beside each trace.
@@ -692,8 +693,7 @@ python -m scripts.convert_xskill tests/fixtures/xskill_sql.jsonl --output output
 The separate pilot below compares four learning views of one controlled SQL
 session. It runs the upstream Agno split and clustering agents, not a benchmark
 suite. See [source and protocol](agentmemorybench/memories/xskill/SOURCE.md).
-Use a separate Python 3.13 environment and a SiliconFlow key. Running the
-comparison incurs API charges.
+Use a separate Python 3.13 environment and the local Qwen3.8-27B server.
 
 ```bash
 uv venv --python 3.13 .venv-xskill
@@ -739,8 +739,10 @@ Use a fresh output root for v3 to avoid reusing earlier completed streams.
 Use the [pinned ReMe engine](https://github.com/agentscope-ai/ReMe/tree/0f2f673494a5f601462ae470d065e9597e56e9d8).
 Setup installs only the `reme` extra in a Python 3.13 environment with MCP 2.
 The separate `claude` extra pins MCP 1 for the other baselines. Keep the existing
-Claude Code binary and local BGE-M3 service. The check uses live SiliconFlow
-requests with an independent ReMe key (hidden prompt or `REME_SILICONFLOW_API_KEY`).
+Claude Code binary and local BGE-M3 service. ReMe v4 uses the local task model
+at `http://127.0.0.1:18080/v1`. Press Enter at the ReMe prompt for the local
+placeholder or set `REME_VLLM_API_KEY`. The judge still requires its own
+SiliconFlow key. Set `--memory-jobs` to limit concurrent memory LLM requests.
 
 ```bash
 bash scripts/run_reme.sh setup
@@ -756,11 +758,11 @@ Auto Dream runs after the final event of each LoCoMo session, including
 the last session of a plan. No cron jobs or background file watchers run.
 We synchronously index daily and digest notes before the next event.
 Search uses BM25 and BGE-M3 with native link expansion and a limit of five.
-All memory LLM calls use Qwen3-14B with thinking disabled. Writes count
+Memory calls follow the agent `--model` and request disabled thinking. Writes count
 changed daily cards and created or updated digest nodes. Two alternating
 workspace snapshots retain note modification times so Auto Dream can skip
 unchanged sources after resumption. Stage runs reuse B012 plans and
-write to `online/fixed/b8`.
+write to `online/fixed/b8-local`.
 
 ### Adding a memory method
 

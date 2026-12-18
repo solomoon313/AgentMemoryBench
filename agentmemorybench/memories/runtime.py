@@ -30,10 +30,15 @@ class StreamContext:
                 if row["conversation_idx"] == self.plan["history"]
             )
 
-    def workspace(self, factory):
+    def workspace(self, factory, **kwargs):
         return closing(
             factory(
-                self.run, len(self.completed), self.slots, self.conversation(), self.plan["events"]
+                self.run,
+                len(self.completed),
+                self.slots,
+                self.conversation(),
+                self.plan["events"],
+                **kwargs,
             )
         )
 

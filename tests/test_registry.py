@@ -12,6 +12,21 @@ from agentmemorybench.execution import event
 from agentmemorybench.memories.registry import METHODS, Method, settings_for
 
 
+@pytest.mark.parametrize("role", ["ReMe", "XSkill"])
+def test_local_memory_key(monkeypatch, role):
+    from agentmemorybench import siliconflow
+
+    monkeypatch.setenv(siliconflow.key_name(role), "")
+    monkeypatch.setenv(role.upper() + "_SILICONFLOW_API_KEY", "old-cloud-key")
+    monkeypatch.setenv("SILICONFLOW_API_KEY", "judge-key")
+    monkeypatch.setattr(siliconflow, "getpass", lambda prompt: "")
+    assert siliconflow.api_key(role) == "local"
+    assert siliconflow.api_key("Judge") == "judge-key"
+    monkeypatch.setenv(siliconflow.key_name(role), "private-token")
+    assert siliconflow.api_key(role) == "private-token"
+    assert "private-token" not in siliconflow.redact("private-token")
+
+
 def test_xskill_learning_budget(tmp_path):
     options = settings_for("xskill", None, 16384, "local")["xskill"]
     assert options["tool_call_limit"] == 20 and options["threshold"] == 10

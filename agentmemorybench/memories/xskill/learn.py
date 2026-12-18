@@ -1,11 +1,12 @@
 """One isolated online XSkill update using upstream Agno agents."""
 
 import json
+import os
 import sys
 from pathlib import Path
 
 from ... import siliconflow
-from .memory import MODEL, TOOL_LIMIT
+from .memory import TOOL_LIMIT
 
 
 def learn(root, name, info):
@@ -28,8 +29,8 @@ def learn(root, name, info):
     store = AtomTaskStore(root=traj)
     config = dict(
         llm=dict(
-            model=MODEL,
-            base_url=siliconflow.BASE_URL,
+            model=os.environ["XSKILL_MODEL"],
+            base_url=siliconflow.LOCAL_URL,
             api_key=siliconflow.api_key("XSkill"),
             max_context=32768,
             max_tokens=4096,

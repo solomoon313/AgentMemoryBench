@@ -16,14 +16,14 @@ from ..base import MemoryEvent, MemoryUsage
 from .trajectory import convert, recover_from_proxy
 
 REVISION = "4cc4bf1f6ab8a132ee4114215588621a4278280c"
-PROTOCOL = "xskill-native-online-v2"
-MODEL = "Qwen/Qwen3-14B"
+PROTOCOL = "xskill-native-online-v3"
 TOOL_LIMIT = 20
 
 
 class XSkill:
     def __init__(self, ctx):
         self.slots = ctx.slots
+        self.model = ctx.plan["model"]
         self.key = siliconflow.api_key("XSkill")
         self.store = ctx.run / "xskill"
         self.store.mkdir(exist_ok=True)
@@ -133,7 +133,8 @@ class XSkill:
             USERPROFILE=str(home),
             AGNO_TELEMETRY="false",
             PYTHONUTF8="1",
-            XSKILL_SILICONFLOW_API_KEY=self.key,
+            XSKILL_VLLM_API_KEY=self.key,
+            XSKILL_MODEL=self.model,
         )
         with self.slots if self.slots is not None else nullcontext():
             result = subprocess.run(

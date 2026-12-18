@@ -4,12 +4,14 @@ import argparse
 import json
 import os
 from functools import partial
-from getpass import getpass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from agentmemorybench.memories.xskill.memory import MODEL, TOOL_LIMIT
+from agentmemorybench import siliconflow
+from agentmemorybench.memories.xskill.memory import TOOL_LIMIT
 from agentmemorybench.memories.xskill.trajectory import convert
+
+MODEL = siliconflow.DEFAULT_AGENT_MODEL
 
 SKILL = "sql-extrema"
 
@@ -58,6 +60,7 @@ def trial(view, root, config, output):
     split = TaskAgent(agno_agent_factory=factory("split"), store=store, skill_dir=skills)
     atoms = split.run(traj_id=path.stem, traj_path=path)
     result = dict(
+        model=MODEL,
         view=view,
         tool_call_limit=TOOL_LIMIT,
         queries=_extract_user_queries(md.splitlines()),
@@ -96,15 +99,15 @@ def trial(view, root, config, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--output", type=Path, default=Path(f"outputs/xskill-abcd-limit{TOOL_LIMIT}")
+        "--output", type=Path, default=Path(f"outputs/xskill-abcd-local-limit{TOOL_LIMIT}")
     )
     args = parser.parse_args()
     args.output.mkdir(exist_ok=True, parents=True)
-    key = os.environ.get("XSKILL_SILICONFLOW_API_KEY") or getpass("XSkill SiliconFlow key: ")
+    key = siliconflow.api_key("XSkill")
     config = dict(
         llm=dict(
             model=MODEL,
-            base_url="https://api.siliconflow.cn/v1",
+            base_url=siliconflow.LOCAL_URL,
             api_key=key,
             max_context=32768,
             max_tokens=4096,

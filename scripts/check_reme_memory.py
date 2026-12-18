@@ -1,4 +1,4 @@
-"""Run two synthetic events with live Qwen3-14B and BGE-M3, then reopen the workspace."""
+"""Run two synthetic events with local Qwen3.8-27B and BGE-M3, then reopen the workspace."""
 
 import os
 import json
