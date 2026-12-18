@@ -61,11 +61,10 @@ def test_policy_and_retrieval(service, tmp_path, monkeypatch):
             assert (u.actual_writes, u.llm_calls, u.embedding_calls) == (0, 0, 0)
         for i in range(4):
             bank.update(example(i), usage=MemoryUsage())
-        bank.update(replace(event, position=4, task="os-std"), usage=MemoryUsage())
         assert not bank.entries
         service.assert_not_called()
         u = MemoryUsage()
-        bank.update(replace(example(4), position=5), usage=u)
+        bank.update(replace(example(4), position=5, task="os-std"), usage=u)
         assert (u.actual_writes, u.llm_calls, u.embedding_calls) == (1, 1, 1)
         assert slots.acquire(False)
         slots.release()
@@ -74,11 +73,9 @@ def test_policy_and_retrieval(service, tmp_path, monkeypatch):
         assert len(args["messages"]) == 1 and "response_format" not in args
         content = args["messages"][0]["content"]
         assert "## enter_flight_locations" in content and content.count("SHOW COLUMNS") == 5
-        assert "Query #5:" in content and "os-std" not in content
-        assert content.index("## find_trip") < content.index("Use only the trajectories below")
-        assert content.index("at least two distinct queries") < content.index(
-            "Environment: dbbench-std"
-        )
+        assert "Event #5:" in content and "os-std" not in content
+        assert content.index("## find_trip") < content.index("Use only the events below")
+        assert content.index("at least two distinct events") < content.index("Event #1:")
         assert "{placeholders}" in content and "return NONE" in content
         assert bank.search(MemoryQuery(5, "locomo", "which?"), usage=MemoryUsage()) == []
         hits = bank.search(MemoryQuery(6, "locomo", "which?"), usage=MemoryUsage())
@@ -87,7 +84,7 @@ def test_policy_and_retrieval(service, tmp_path, monkeypatch):
             and hits[0].source_positions == (0, 1, 2, 3, 5)
             and "Owls" not in hits[0].content
         )
-        assert bank.pending["dbbench-std"] == [] and len(bank.pending["os-std"]) == 1
+        assert not bank.pending
         assert bank.top_k == 8
 
 
@@ -123,18 +120,81 @@ def test_locomo_mixed_buffer_resume(service, tmp_path, monkeypatch):
     with closing(AWM(None, "local", tmp_path)) as bank:
         for item in saved:
             bank.restore(item)
-        bank.update(replace(example(), position=4), usage=MemoryUsage())
-        service.assert_not_called()
-        e = event(5, "qa")
+        e = replace(example(), position=4)
         usage = MemoryUsage()
         bank.update(e, usage=usage)
         prompt = service.call_args.kwargs["messages"][0]["content"]
-        assert "dialogue 0" in prompt and prompt.count("Yesterday") == 3
-        assert "SHOW COLUMNS" not in prompt and "enter_flight_locations" not in prompt
+        assert "dialogue 0" in prompt and prompt.count("Yesterday") == 2
+        assert "SHOW COLUMNS" in prompt and "enter_flight_locations" in prompt
+        assert "Keep specific facts" in prompt and "Environment:" not in prompt
         assert bank.checkpoint(e, usage)["awm_candidate"] is None
-        assert not bank.pending["locomo"] and len(bank.pending["dbbench-std"]) == 1
+        assert not bank.pending
         (hit,) = bank.search(MemoryQuery(6, "os-std", "date"), usage=MemoryUsage())
-        assert hit.source_positions == (0, 1, 2, 3, 5)
+        assert hit.source_positions == (0, 1, 2, 3, 4)
+
+
+def test_none_clears_mixed_batch_on_resume(service, tmp_path):
+    service.return_value.choices[0].message.content = "NONE"
+    saved = []
+    with closing(AWM(None, "local", tmp_path)) as bank:
+        for i in range(7):
+            e = replace(example(i % 5), position=i, feedback=0 if i == 1 else 1)
+            u = MemoryUsage()
+            bank.update(e, usage=u)
+            saved.append(bank.checkpoint(e, u))
+            assert u.actual_writes == 0
+    service.assert_called_once()
+    assert json.loads((tmp_path / "workflows/000005.json").read_bytes())["positions"] == [
+        0,
+        2,
+        3,
+        4,
+        5,
+    ]
+    with closing(AWM(None, "local", tmp_path)) as bank:
+        for checkpoint in saved:
+            bank.restore(checkpoint)
+        assert [entry["position"] for entry in bank.pending] == [6]
+        assert not bank.entries
+
+
+def test_offline_paired_batches(service, tmp_path, monkeypatch, capsys):
+    import sys
+    from scripts import compare_awm
+
+    events = (
+        [dict(kind="session", text="dialogue")]
+        + [dict(kind="qa", question=f"Q{i}") for i in range(9)]
+        + [dict(kind="execution", task="os-std")]
+    )
+    rows = [
+        dict(
+            position=i,
+            kind=e["kind"],
+            reward=0 if i == 1 else 1,
+            cli=dict(result="prediction"),
+            answer="PRIVATE",
+            trace="episode.json",
+        )
+        for i, e in enumerate(events)
+    ]
+    (tmp_path / "manifest.json").write_text(json.dumps(dict(events=events)))
+    (tmp_path / "events.jsonl").write_text("\n".join(map(json.dumps, rows)))
+    (tmp_path / "episode.json").write_text(
+        json.dumps(dict(worker=dict(request="live task", turns=[]), reward=1))
+    )
+    monkeypatch.setattr(sys, "argv", ["compare_awm", str(tmp_path), "--limit", "10"])
+    compare_awm.main()
+    assert json.loads(capsys.readouterr().out)["planned_calls"] == 3
+    service.assert_not_called()
+    with closing(AWM(None, "local", tmp_path)) as bank:
+        results = list(compare_awm.compare(bank.client, compare_awm.candidates(tmp_path, 10)))
+    a, b, five, c, ten = results
+    assert a["positions"] + b["positions"] == c["positions"] == [0, *range(2, 11)]
+    assert five["calls"] == 2 and ten["calls"] == 1
+    assert five["input_tokens"] == 200 and ten["input_tokens"] == 100
+    assert "PRIVATE" not in str(service.call_args_list)
+    assert "live task" in str(service.call_args)
 
 
 def test_input_errors():
@@ -156,7 +216,7 @@ def test_resume_after_embedding_failure(tmp_path, service, monkeypatch):
     plan = tmp_path / "manifest.json"
     events = [
         dict(kind="session", text="private session", session=1),
-        *[dict(kind="execution", task="dbbench-std", index=i) for i in range(5)],
+        *[dict(kind="execution", task="dbbench-std", index=i) for i in range(4)],
         dict(kind="qa", question="next?", qa_id="a"),
     ]
     plan.write_text(json.dumps(dict(task="db", seed=1, history=6, events=events)))
@@ -203,19 +263,19 @@ def test_resume_after_embedding_failure(tmp_path, service, monkeypatch):
     settings = dict(memory="awm", model="test", tokenizer=path, resume_dir=root, global_pause=pause)
     with pytest.raises(RuntimeError, match="BGE unreachable"):
         runner.run_stream(plan, tmp_path, None, **settings)
-    assert pause.is_set() and (root / "workflows/000005.json").exists()
+    assert pause.is_set() and (root / "workflows/000004.json").exists()
     pause.clear()
     fail = False
     runner.run_stream(plan, tmp_path, None, **settings)
-    item = json.loads((root / "checkpoints/000005.done.json").read_text())
-    assert item["entries"][0]["positions"] == [1, 2, 3, 4, 5]
-    assert execute.call_count == 5 and service.call_count == 1
+    item = json.loads((root / "checkpoints/000004.done.json").read_text())
+    assert item["entries"][0]["positions"] == [0, 1, 2, 3, 4]
+    assert execute.call_count == 4 and service.call_count == 1
     assert "Find maxima" in qa.call_args.kwargs["memory"]
-    assert "private session" not in str(service.call_args)
+    assert "private session" in str(service.call_args)
     cost = json.loads((root / "cost.json").read_text())["total"]
     assert cost["memory_llm_tokens"] == 125 and cost["embedding_tokens"] == 14
-    assert cost["actual_writes"] == 1 and cost["update_calls"] == 7
-    assert cost["search_calls"] == 6
+    assert cost["actual_writes"] == 1 and cost["update_calls"] == 6
+    assert cost["search_calls"] == 5
     assert siliconflow.redact("key test-memory") == "key [redacted]"
 
 
@@ -281,5 +341,5 @@ def test_memory_llm_global_pause(method, status, attempts, tmp_path, service, mo
     if method == "everos":
         bank.loop.close()
     else:
-        assert len(bank.pending[event.task]) == 4
+        assert len(bank.pending) == 4
         bank.close()

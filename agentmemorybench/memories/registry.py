@@ -106,7 +106,7 @@ METHODS = {
             temperature=0,
             enable_thinking=False,
             prompt_sha256=sha256(awm.PROMPT.encode()).hexdigest(),
-            locomo_prompt_sha256=sha256(awm.LOCOMO_PROMPT.encode()).hexdigest(),
+            buffer="stream",
         ),
     ),
     "xskill": Method(

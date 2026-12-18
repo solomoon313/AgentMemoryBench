@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from ..environments.session import GRADED_STATUSES
+from ..environments.session import GRADED_STATUSES, tool_observations
 
 
 def original_request(trace):
@@ -19,6 +19,20 @@ def worker_turns(trace):
     if "worker" in trace:
         return trace["worker"]["turns"]
     return [turn for turn in trace["turns"] if turn.get("source") != "skill"]
+
+
+def execution_messages(trace):
+    """Use the original task and only observations exposed to the agent."""
+    messages = [original_request(trace)]
+    missing = []
+    for step, turn in enumerate(worker_turns(trace), 1):
+        if "response" not in turn:
+            missing.append(step)
+            continue
+        messages.append(turn["action"])
+        if turn["action"].get("tool_calls"):
+            messages.extend(tool_observations(turn))
+    return messages, missing
 
 
 def terminal_trace(run: Path, event: dict, model: str):

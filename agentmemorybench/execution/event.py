@@ -4,12 +4,11 @@ import json
 import time
 
 from ..agents.claude_code import check_result, run_claude, run_episode
-from ..environments.session import tool_observations
 from ..evaluation.efficiency import event_cost
 from ..memories import retrieval
 from ..memories.base import MemoryEvent, MemoryQuery, MemoryUsage
 from ..memories.budget import pack_memory
-from ..tracing.episode import original_request, terminal_trace, worker_turns
+from ..tracing.episode import execution_messages, original_request, terminal_trace, worker_turns
 
 
 class Event:
@@ -147,14 +146,9 @@ class Event:
             reward=trace["reward"],
             actions=len(turns),
         )
-        self.messages = [original_request(trace)]
-        for step, turn in enumerate(turns, 1):
-            if "response" not in turn:
-                self.record.setdefault("missing_response_steps", []).append(step)
-                continue
-            self.messages.append(turn["action"])
-            if turn["action"].get("tool_calls"):
-                self.messages.extend(tool_observations(turn))
+        self.messages, missing = execution_messages(trace)
+        if missing:
+            self.record["missing_response_steps"] = missing
 
     def prepare(self, recall, config, controller, run, grade, answers, *, persist, first):
         self.run = run

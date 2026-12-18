@@ -575,13 +575,27 @@ under `online/fixed/b5`. Repeat the original command to resume the batch.
 
 This adaptation of [Agent Workflow Memory](https://arxiv.org/abs/2409.07429)
 uses the [Mind2Web online action prompts](agentmemorybench/memories/awm/upstream/SOURCE.md).
-Each stream collects five full-reward execution trajectories per domain
-before asking Qwen3-14B at temperature zero to extract repeated procedures.
-The prompt generalizes web navigation to environment tools, retains the
-flight example and permits NONE. A sixth buffer combines all LoCoMo sessions
-and full-reward QA pairs. Every five such events trigger a separate prompt
-for reusable conversational procedures in natural language. Only the agent's
-answer accompanies the question. Batches do not overlap.
+One buffer per stream collects all sessions and full-reward QA and execution
+events in order. Every five eligible events trigger one Qwen3-14B call at
+temperature zero using the same prompt. It retains the original flight
+example, permits facts needed for a reusable procedure and accepts NONE.
+A QA event contains the question and agent prediction. Batches do not overlap.
+Use a fresh output root for v4 if you have older AWM runs.
+
+To compare batch sizes 5 and 10, select a development stream with completed
+events. Both arms use the same eligible prefix and never write to the run.
+The first command only previews the cost in calls. The second sends the
+events to SiliconFlow and prints JSONL with workflows and per-arm metrics.
+
+```bash
+python -m scripts.compare_awm "$DEV_RUN" --limit 20
+python -m scripts.compare_awm "$DEV_RUN" --limit 20 --execute > awm-pilot.jsonl
+```
+
+Twenty eligible events require four plus two serial inductions. Compare
+NONE rates, distinct workflows, first nonempty batch position (zero-based),
+tokens and latency. Review the emitted workflows for reusable steps.
+This pilot measures induction only. It does not measure downstream task scores.
 
 From the next event onward, QA and execution search all workflows in that
 stream across domains. BGE-M3 embeds names and descriptions. The top eight
