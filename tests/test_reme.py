@@ -57,6 +57,79 @@ def test_empty_reply_is_not_an_intentional_skip():
     validate_reply(response)
 
 
+def test_phase_costs_and_reports(tmp_path, monkeypatch):
+    import csv
+    from collections import Counter
+    from agentmemorybench import status
+    from agentmemorybench.evaluation.efficiency import summarize
+    from agentmemorybench.evaluation.report import report
+    from agentmemorybench.execution.event import Event
+
+    bank = ReMe.__new__(ReMe)
+    bank.clock = [(1647532021000, [])] * 2
+    bank.boundaries = {1}
+    bank._last_update = None
+    bank._snapshot = lambda _: None
+    bank._shutdown = lambda: None
+    bank._open = lambda _: None
+    first = True
+
+    def job(name, **kwargs):
+        nonlocal first
+        if name == "auto_memory":
+            bank.usage.add_llm(8, 2)
+            if first:
+                first = False
+                raise RuntimeError("retry")
+            return dict(created=False, modified=True)
+        if name == "auto_dream":
+            bank.usage.add_llm(12, 3)
+            return dict(dream=dict(nodes_created=["a"], nodes_updated=["b"]))
+        assert name == "sync"
+        bank.usage.add_embedding(4)
+
+    bank._job = job
+
+    def stage(label, op, obs, usage, **kwargs):
+        try:
+            return op(obs, usage=usage)
+        except RuntimeError:
+            return op(obs, usage=usage)
+
+    run = tmp_path / "runs/reme/demo"
+    run.mkdir(parents=True)
+    rows = []
+    live = Counter()
+    for i, kind in enumerate(("qa", "execution")):
+        e = Event(i, dict(kind=kind), run, stage)
+        e.native = False
+        e.messages = [dict(role="user", content="example")]
+        e.record["reward"] = 1
+        e.commit(bank, e.started)
+        record = json.loads((run / f"{i:06d}.done.json").read_bytes())["record"]
+        rows.append(record)
+        status.count_event(live, record)
+    assert rows[0]["cost"]["auto_dream_tokens"] == 0
+    assert rows[0]["cost"]["auto_dream_elapsed_s"] == 0
+    data = summarize(rows)
+    data.update(qa_correct=1, execution_successes=1, wall_elapsed_s=1)
+    (run / "cost.json").write_text(json.dumps(data))
+    report(tmp_path, ["reme/demo"])
+    with (tmp_path / "summary.csv").open() as f:
+        row = next(csv.DictReader(f))
+    assert row["auto_memory_calls"] == row["auto_memory_runs"] == "3"
+    assert row["auto_memory_tokens"] == "30" and row["auto_dream_tokens"] == "15"
+    assert row["memory_llm_tokens"] == "45" and row["embedding_tokens"] == "8"
+    assert row["daily_created"] == "0" and row["daily_updated"] == "2"
+    assert row["digest_created"] == row["digest_updated"] == "1"
+    assert row["writes"] == "4"
+    restored = Counter()
+    status.add_counts(restored, data["total"], 1, 1, 1, 1)
+    for stats in (live, restored):
+        text = "\n".join(status.pooled_metrics({"reme": stats}))
+        assert "AutoDream (digest) | 1 | 1 | 15 |" in text
+
+
 def test_real_workspace(tmp_path, monkeypatch):
     pytest.importorskip("reme")
     import openai
@@ -166,7 +239,16 @@ def test_real_workspace(tmp_path, monkeypatch):
     query = MemoryQuery(1, "locomo", "hello")
     with closing(ReMe(tmp_path, 0, slots, conversation, events)) as bank:
         u = MemoryUsage()
-        bank.update(MemoryEvent(0, "locomo", "session", [], None), usage=u)
+        metrics = bank.update(MemoryEvent(0, "locomo", "session", [], None), usage=u)
+        assert metrics["auto_memory_runs"] == metrics["auto_dream_runs"] == 1
+        assert metrics["daily_created"] == metrics["digest_created"] == 1
+        assert metrics["daily_updated"] == metrics["digest_updated"] == 0
+        assert metrics["auto_memory_calls"] + metrics["auto_dream_calls"] == u.llm_calls
+        assert (
+            metrics["auto_memory_tokens"] + metrics["auto_dream_tokens"]
+            == u.llm_input_tokens + u.llm_output_tokens
+        )
+        assert metrics["auto_memory_elapsed_s"] > 0 and metrics["auto_dream_elapsed_s"] > 0
         assert u.llm_calls == len(calls) and u.embedding_calls and u.actual_writes == 2
         assert ["read"] in calls
         hits = bank.search(query, usage=MemoryUsage())

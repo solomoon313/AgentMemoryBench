@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from ... import siliconflow
-from ..base import MemoryItem
+from ..base import MemoryItem, MemoryUsage, _add
 from ..metering import meter_async
 from ..retrieval import ENDPOINTS, history_text
 from ..retrieval import MODEL as EMBEDDING
@@ -24,6 +24,20 @@ from ..timeline import timeline
 MODEL = siliconflow.DEFAULT_AGENT_MODEL
 PROTOCOL = "reme-0f2f673-session-dream-v4"
 TOP_K = 5
+PHASE_FIELDS = (
+    "auto_memory_calls",
+    "auto_memory_tokens",
+    "auto_memory_elapsed_s",
+    "auto_memory_runs",
+    "auto_dream_calls",
+    "auto_dream_tokens",
+    "auto_dream_elapsed_s",
+    "auto_dream_runs",
+    "daily_created",
+    "daily_updated",
+    "digest_created",
+    "digest_updated",
+)
 
 
 def messages_for(event, clock):
@@ -91,6 +105,7 @@ def validate_reply(answer):
 class ReMe:
     def __init__(self, run, completed, slots, conversation, events, *, model=MODEL):
         self.model = model
+        self._last_update = None
         self.clock = timeline(conversation, events)
         self.boundaries = {i - 1 for i, e in enumerate(events) if i and e["kind"] == "session"}
         self.boundaries.add(len(events) - 1)
@@ -200,22 +215,57 @@ class ReMe:
             for c in data["results"]
         ]
 
+    def _timed_job(self, name, **kwargs):
+        # The provider meter writes to self.usage. Charge retries to the same event.
+        total = self.usage
+        self.usage = part = MemoryUsage()
+        self.metrics[name + "_runs"] += 1
+        start = time.monotonic()
+        try:
+            return self._job(name, **kwargs)
+        finally:
+            self.usage = total
+            self.metrics[name + "_elapsed_s"] += time.monotonic() - start
+            self.metrics[name + "_calls"] += part.llm_calls
+            tokens = _add(part.llm_input_tokens, part.llm_output_tokens)
+            self.metrics[name + "_tokens"] = _add(self.metrics[name + "_tokens"], tokens)
+            for field in (
+                "llm_calls",
+                "llm_input_tokens",
+                "llm_output_tokens",
+                "embedding_calls",
+                "embedding_tokens",
+            ):
+                setattr(total, field, _add(getattr(total, field), getattr(part, field)))
+
     def update(self, event, *, usage):
+        if self._last_update is not usage:
+            self._last_update = usage
+            self.metrics = dict.fromkeys(PHASE_FIELDS, 0)
         self.usage = usage
         i = event.position
         messages = messages_for(event, self.clock[i])
         day = messages[0]["created_at"][:10]
         try:
-            card = self._job("auto_memory", session_id=f"event-{i}", date=day, messages=messages)
-            writes = int(card["modified"])
+            card = self._timed_job(
+                "auto_memory", session_id=f"event-{i}", date=day, messages=messages
+            )
+            self.metrics["daily_created"] = int(card["modified"] and card["created"])
+            self.metrics["daily_updated"] = int(card["modified"] and not card["created"])
             if i in self.boundaries:
-                dream = self._job("auto_dream", date=day)["dream"]
-                writes += len(dream["nodes_created"]) + len(dream["nodes_updated"])
+                dream = self._timed_job("auto_dream", date=day)["dream"]
+                self.metrics["digest_created"] = len(dream["nodes_created"])
+                self.metrics["digest_updated"] = len(dream["nodes_updated"])
             self._job("sync")
-            usage.actual_writes = writes
+            usage.actual_writes = (
+                int(card["modified"])
+                + self.metrics["digest_created"]
+                + self.metrics["digest_updated"]
+            )
             start = time.monotonic()
             self._snapshot(i + 1)
             usage.snapshot_elapsed_s = time.monotonic() - start
+            return self.metrics
         except Exception:
             self._shutdown()
             self._open(i)

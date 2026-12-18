@@ -15,6 +15,7 @@ from urllib.request import urlopen
 
 from .evaluation.efficiency import memory_metrics, reported_coverage, token_coverage
 from .memories.registry import METHODS
+from .memories.reme.memory import PHASE_FIELDS
 
 INTERVAL = 30
 BEIJING = timezone(timedelta(hours=8))
@@ -52,7 +53,7 @@ def add_counts(stats, costs, qa, execution, correct, successes, coverage=None):
             stats["known_tokens"] += coverage["known_agent_tokens"]
     stats.update(qa=qa, execution=execution, correct=correct, successes=successes)
     costs = memory_metrics(costs)
-    for key in FIELDS:
+    for key in (*FIELDS, *PHASE_FIELDS):
         if costs.get(key) is None:
             stats["unknown_" + key] = 1
         else:
@@ -111,6 +112,7 @@ def ratio(a, b):
 
 
 def pooled_metrics(groups):
+    memory_details = []
     lines = [
         "",
         "### Pooled targets",
@@ -152,7 +154,17 @@ def pooled_metrics(groups):
             f"{metric('snapshot_elapsed_s', updates, 1000)} | "
             f"{metric('memory_llm_calls')} | {metric('embedding_calls')} | {metric('rerank_calls')} |"
         )
-    return lines + memory
+        if m == "reme":
+            memory_details = [
+                "",
+                "### ReMe",
+                "",
+                "| Phase | Runs | LLM calls | Tokens | Seconds | Created | Updated |",
+                "|---|---:|---:|---:|---:|---:|---:|",
+                f"| AutoMemory (daily) | {metric('auto_memory_runs')} | {metric('auto_memory_calls')} | {metric('auto_memory_tokens')} | {metric('auto_memory_elapsed_s', 1)} | {metric('daily_created')} | {metric('daily_updated')} |",
+                f"| AutoDream (digest) | {metric('auto_dream_runs')} | {metric('auto_dream_calls')} | {metric('auto_dream_tokens')} | {metric('auto_dream_elapsed_s', 1)} | {metric('digest_created')} | {metric('digest_updated')} |",
+            ]
+    return lines + memory + memory_details
 
 
 class Monitor:

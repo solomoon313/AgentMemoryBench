@@ -78,8 +78,10 @@ class MemoryEvent:
 class Memory(Protocol):
     """One instance shares history across tasks within a single stream."""
 
-    def update(self, event: MemoryEvent, *, usage: MemoryUsage) -> None:
-        """Observe an event, including failed attempts. The method decides what to retain."""
+    def update(
+        self, event: MemoryEvent, *, usage: MemoryUsage
+    ) -> dict[str, int | float | None] | None:
+        """Observe an event and optionally return method-specific numeric diagnostics."""
         ...
 
 

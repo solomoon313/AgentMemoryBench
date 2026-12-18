@@ -764,6 +764,21 @@ workspace snapshots retain note modification times so Auto Dream can skip
 unchanged sources after resumption. Stage runs reuse B012 plans and
 write to `online/fixed/b8-local`.
 
+ReMe events expose `auto_memory_*` and `auto_dream_*` in the checkpoint
+record's `cost` and in `events.jsonl`. Each phase reports `runs` (job starts),
+`calls` (metered LLM replies), `tokens` (input plus output) and `elapsed_s`
+(wall time inside the job, including waiting for a slot). The separate
+index sync, snapshot and retry backoff are outside these timers. Successful
+updates include metered attempts retried in the same process. A non-boundary
+event has zero Dream runs. Missing provider usage stays unknown.
+
+`daily_created`, `daily_updated`, `digest_created` and `digest_updated`
+count committed changes. The phase counters break down existing totals,
+so do not add them to memory LLM cost again. Inspect `cost.json` by kind,
+`summary.csv` by stream and the ReMe table in `status.md` across streams.
+Older checkpoints cannot supply this breakdown. Use a fresh output root
+to obtain complete phase metrics.
+
 ### Adding a memory method
 
 Register the bank factory, access mode and reproducibility settings in

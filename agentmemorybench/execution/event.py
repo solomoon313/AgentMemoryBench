@@ -197,7 +197,7 @@ class Event:
         )
         update = MemoryUsage()
         before = time.monotonic()
-        self.stage(
+        details = self.stage(
             f"{self.kind} write", bank.update, observation, usage=update, finish_current=True
         )
         self.record.update(
@@ -213,6 +213,8 @@ class Event:
             self.grading,
             self.run / self.record["trace"] if "trace" in self.record else None,
         )
+        if isinstance(details, dict):
+            self.record["cost"].update(details)
         if self.checkpoints:
             item = dict(
                 record=self.record, score=self.score, wall_s=time.monotonic() - stream_started
