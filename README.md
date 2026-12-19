@@ -480,11 +480,12 @@ model call.
 
 ### B6 online XSkill
 
-Protocol v7 stops splitting after the last legal User boundary is accepted.
-It retains v6's English skill descriptions and requires a fresh output
-directory when switching from older protocols. It keeps Agno's
-20-tool limit per learning agent. After 20 tool
-requests or 20 model calls, the next completion has no tools. Each stage
+Protocol v8 retains v7's last-boundary stop and English skill descriptions.
+The configured launcher defaults to `xskill-v8/` to keep v7 checkpoints
+separate. Reuse the original plans. Split and cluster each allow 20 tool requests or 20 model calls
+per agent run. Editing allows 64 of each so a full candidate batch leaves
+room to write and commit. Once either limit is reached, the next completion
+has no tools. Each stage
 still validates its output. The promotion
 threshold stays at 10 and each learning model response allows 4,096 tokens.
 Claude Code and Docker keep their own budgets. During writes, status.md

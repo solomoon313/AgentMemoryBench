@@ -32,6 +32,9 @@ def test_launcher_selects_runtime(method, monkeypatch, tmp_path):
     assert cmd[-2:] == ("--jobs", "3")
     assert cmd[cmd.index("--model") + 1] == "Qwen/Qwen3.8-27B"
     assert cmd[cmd.index("--output") + 1] in env["AMB_RESUME_COMMAND"]
+    assert Path(cmd[cmd.index("--output") + 1]).name == (
+        "xskill-v8" if method == "xskill" else method
+    )
     assert "hidden" not in env["AMB_RESUME_COMMAND"] + env["AMB_SERVICES_JSON"]
     assert json.loads(env["AMB_SERVICES_JSON"])["memory"]["base_url"] == "http://worker:18084/v1"
 

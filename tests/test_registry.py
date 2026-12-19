@@ -29,13 +29,19 @@ def test_local_memory_key(monkeypatch, role):
 
 def test_xskill_learning_budget(tmp_path):
     options = settings_for("xskill", None, 16384, "local")["xskill"]
-    assert options["tool_call_limit"] == 20 and options["threshold"] == 10
+    assert options["protocol"] == "xskill-native-online-v8"
+    assert (
+        options["tool_call_limit"]
+        == options["llm_call_limit"]
+        == {"split": 20, "cluster": 20, "edit": 64}
+    )
+    assert options["threshold"] == 10
     args = SimpleNamespace(
         memory=["xskill"], tokenizer=None, memory_tokens=16384, embedding_backend="local"
     )
     batch.freeze_methods(tmp_path, {}, args)
     saved = json.loads((tmp_path / "methods.json").read_bytes())
-    saved["xskill"]["settings"]["xskill"]["tool_call_limit"] = 8
+    saved["xskill"]["settings"]["xskill"]["tool_call_limit"]["edit"] = 20
     (tmp_path / "methods.json").write_text(json.dumps(saved))
     with pytest.raises(ValueError, match="Memory settings"):
         batch.freeze_methods(tmp_path, {}, args)

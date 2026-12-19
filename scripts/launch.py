@@ -70,7 +70,8 @@ def main():
     if args.output:
         dest = args.output
     elif method.role:
-        dest = root / ("memory-" + services["memory"]["model"].split("/")[-1]) / args.memory
+        folder = "xskill-v8" if args.memory == "xskill" else args.memory
+        dest = root / ("memory-" + services["memory"]["model"].split("/")[-1]) / folder
     else:
         dest = root / "baselines" / args.memory
     plans = args.plans_from

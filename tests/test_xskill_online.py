@@ -96,6 +96,9 @@ def scripted_worker():
                 ("write_file", dict(path=path, content=text)),
                 (commit, dict(skill_name=slug, message="SQL update")),
             ]
+            if sys.argv[2] == "traj_000002":
+                # v7 exhausted the edit budget on reads before the first write.
+                actions = [("read_file", dict(path=path))] * 20 + actions
         message = dict(role="assistant", content="Done")
         if n < len(actions):
             name, args = actions[n]
@@ -272,6 +275,7 @@ def test_online_evolution(tmp_path, monkeypatch):
         audit = json.loads((bank.store / "traj_000002.update.json").read_text())
         assert audit["loaded"] == ["sql-extrema"] and audit["atoms"][0]["reported"] == []
         assert set(audit["stages"]) == {"split", "cluster", "edit"}
+        assert audit["stages"].count("edit") >= 22
         assert ctx.slots.acquire(False)
 
 

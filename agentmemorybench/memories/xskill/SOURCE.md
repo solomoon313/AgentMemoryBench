@@ -28,7 +28,7 @@ replacements stop the update. No native file is synthesized on disk.
 ## Online learning protocol
 
 Set `memory.max_context` in the services TOML to match the learning server's
-input-plus-output window. The current configuration uses 131072 tokens.
+input-plus-output window. The current configuration uses 262144 tokens.
 Legacy configs without this key default to 32768. Each new update receipt
 records the window. The learning reply cap remains 4096 tokens. Keep the
 change boundary when continuing a stream that began with a smaller window.
@@ -61,13 +61,15 @@ The update receipt records the accepted boundary in `split_last_line`.
 
 Since v5, AMB uses the configured memory model through the original Agno factory.
 Agno 3.3.4 can keep offering tools after refusing further executions.
-For each learning agent (split, cluster, edit), AMB removes tools for
-one final completion after 20 requested tools or 20 completions. A tool
+In v8 AMB allows 20 tool requests or model calls per split or cluster
+agent run and 64 per edit run. A main skill can receive up to 20 candidates
+per batch. Reading their metadata could consume the entire v7 budget.
+After either limit, AMB removes tools for one final completion. A tool
 request on this final turn fails the update. AMB keeps upstream output
 validation. This limit does not apply to
 the task-solving Claude process. A memory slot covers a serial learning pass
 with a 1,800-second subprocess timeout. This includes all three learning
-phases. The request timeout, 4,096-token output budget, and tool limits are
+phases. The request timeout and 4,096-token output budget are
 unchanged. Failed updates roll back to the previous snapshot.
 Successful updates save the skill repositories, candidates, atoms and
 trajectories before writing the event receipt. A receipt can recover an

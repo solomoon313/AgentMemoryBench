@@ -10,7 +10,7 @@ from pathlib import Path
 from ... import siliconflow
 from ...services import MEMORY, thinking_off
 from ..base import _add
-from .memory import METRICS, OUTPUT_LIMIT, TOOL_LIMIT
+from .memory import LIMITS, METRICS, OUTPUT_LIMIT
 
 
 def record_call(metrics, row):
@@ -97,6 +97,7 @@ def learn(root, name, info):
     metrics = info["metrics"] = dict.fromkeys(METRICS, 0)
 
     def factory(stage, progress=""):
+        limit = LIMITS[stage]
         build = make_default_factory(config, stage=stage, spill_root=spill)
 
         def create(**kwargs):
@@ -105,7 +106,7 @@ def learn(root, name, info):
             kwargs["instructions"] = [
                 description_instructions(stage, text) for text in kwargs["instructions"]
             ]
-            agent = build(**kwargs, tool_call_limit=TOOL_LIMIT, retries=0)
+            agent = build(**kwargs, tool_call_limit=limit, retries=0)
             api = agent.model.get_client().chat.completions
             send = api.create
             calls = requested = 0
@@ -115,7 +116,7 @@ def learn(root, name, info):
                 if info.get("error"):
                     raise RuntimeError(info["error"])
                 # Agno 3.3.4 skips excess executions but continues offering tools.
-                final = requested >= TOOL_LIMIT or calls >= TOOL_LIMIT
+                final = requested >= limit or calls >= limit
                 if final:
                     params.pop("tools", None)
                     params.pop("tool_choice", None)
@@ -145,6 +146,7 @@ def learn(root, name, info):
                     progress=progress,
                     call=calls,
                     requested=requested,
+                    limit=limit,
                     final=final,
                     finish=choice.finish_reason,
                     tokens=info["tokens"][-1],

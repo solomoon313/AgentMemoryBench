@@ -18,8 +18,8 @@ from ..base import MemoryEvent, MemoryUsage
 from .trajectory import convert, recover_from_proxy
 
 REVISION = "4cc4bf1f6ab8a132ee4114215588621a4278280c"
-PROTOCOL = "xskill-native-online-v7"
-TOOL_LIMIT = 20
+PROTOCOL = "xskill-native-online-v8"
+LIMITS = {"split": 20, "cluster": 20, "edit": 64}
 UPDATE_TIMEOUT = 1800
 OUTPUT_LIMIT = 4096
 PHASES = ("split", "cluster", "edit")
