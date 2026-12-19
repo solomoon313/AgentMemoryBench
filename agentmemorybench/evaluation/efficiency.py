@@ -5,6 +5,7 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
+from ..memories.ace.memory import RECOVERY_FIELDS
 from ..memories.base import MemoryUsage
 
 
@@ -160,7 +161,8 @@ def summarize(records: list[dict]) -> dict:
 
     def group(rows):
         totals = {
-            key: _total(row["cost"].get(key) for row in rows)
+            # Pre-recovery ACE events never sent a penalized retry.
+            key: _total(row["cost"].get(key, 0 if key in RECOVERY_FIELDS else None) for row in rows)
             for key in dict.fromkeys(key for row in rows for key in row["cost"])
         }
         return {

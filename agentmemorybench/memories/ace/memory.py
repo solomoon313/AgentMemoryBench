@@ -12,6 +12,8 @@ from . import REVISION
 
 MODEL = MEMORY.get("model", "Qwen/Qwen3-14B")
 PROTOCOL = "ace-online-no-gt-v3"
+RETRY_PENALTY = 1.05
+RECOVERY_FIELDS = ("ace_fallback_calls", "ace_fallback_tokens")
 
 
 class ACE:
@@ -43,13 +45,20 @@ class ACE:
             timeout=MEMORY.get("timeout", 110),
             max_retries=0,
         )
+        self.retry_call = None
+        self.penalized = False
+        self.metrics = dict.fromkeys(RECOVERY_FIELDS, 0)
         if MEMORY:
             # The pinned ACE adapter supplies SiliconFlow's thinking flag.
             create = self.client.chat.completions.create
 
             def configured(**kwargs):
                 kwargs["extra_body"] = thinking_off(MEMORY["provider"])
-                return create(**kwargs)
+                if self.penalized:
+                    kwargs["extra_body"]["repetition_penalty"] = RETRY_PENALTY
+                response = create(**kwargs)
+                self.finish = response.choices[0].finish_reason
+                return response
 
             self.client.chat.completions.create = configured
         self.reflector = Reflector(self.client, "siliconflow", MODEL)
@@ -90,6 +99,9 @@ class ACE:
     def _call(self, operation, usage, **kwargs):
         from openai import APIStatusError
 
+        call_id = kwargs["call_id"]
+        self.penalized = self.retry_call == call_id
+        self.finish = None
         with self.slots if self.slots is not None else nullcontext():
             try:
                 *output, info = operation(use_ground_truth=False, use_json_mode=True, **kwargs)
@@ -97,6 +109,27 @@ class ACE:
                 siliconflow.check_account_error(exc, "ACE")
                 raise
         usage.add_llm(info["prompt_num_tokens"], info["response_num_tokens"])
+        if self.penalized:
+            self.metrics["ace_fallback_calls"] += 1
+            self.metrics["ace_fallback_tokens"] += (
+                info["prompt_num_tokens"] + info["response_num_tokens"]
+            )
+            print(f"ACE {call_id} fallback repetition_penalty={RETRY_PENALTY}", flush=True)
+        if MEMORY.get("provider") == "vllm":
+            text = info["response"]
+            if self.finish == "length" or (
+                len(text) >= 256 and sum(c.isspace() for c in text) >= 0.9 * len(text)
+            ):
+                try:
+                    json.loads(text)
+                except json.JSONDecodeError as exc:
+                    self.retry_call = call_id
+                    raise RuntimeError(
+                        f"ACE {call_id} invalid JSON (finish={self.finish}, "
+                        f"output_tokens={info['response_num_tokens']}, offset={exc.pos}); "
+                        f"retry repetition_penalty={RETRY_PENALTY}"
+                    ) from exc
+        self.retry_call = None
         return output, info
 
     def update(self, event: MemoryEvent, *, usage: MemoryUsage):
@@ -109,7 +142,10 @@ class ACE:
             usage.actual_writes = len(saved["operations"])
             if not usage.llm_calls:
                 usage.llm_calls, usage.llm_input_tokens, usage.llm_output_tokens = saved["usage"]
-            return
+            return saved.get("metrics")
+
+        if not usage.llm_calls:
+            self.metrics = dict.fromkeys(RECOVERY_FIELDS, 0)
 
         # Every event takes the same path, including unscored dialogue.
         question = event.messages[0]["content"]
@@ -122,6 +158,7 @@ class ACE:
             reflection, tags = cached["reflection"], cached["tags"]
             if not usage.llm_calls:
                 usage.llm_calls, usage.llm_input_tokens, usage.llm_output_tokens = cached["usage"]
+                self.metrics.update(cached.get("metrics", {}))
         else:
             visible = self._visible_bullets(event)
             (reflection, tags), _ = self._call(
@@ -156,6 +193,7 @@ class ACE:
                 reflection=reflection,
                 tags=tags,
                 visible_ids=list(visible),
+                metrics=self.metrics,
                 usage=[usage.llm_calls, usage.llm_input_tokens, usage.llm_output_tokens],
             )
             reflection_path.write_text(json.dumps(cached, ensure_ascii=False), encoding="utf8")
@@ -188,9 +226,12 @@ class ACE:
         saved = dict(
             state=state,
             operations=operations,
+            metrics=self.metrics,
+            retry_penalty=RETRY_PENALTY if MEMORY.get("provider") == "vllm" else None,
             usage=[usage.llm_calls, usage.llm_input_tokens, usage.llm_output_tokens],
         )
         path.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf8")
         self.state = state
         usage.actual_writes = len(operations)
         usage.snapshot_elapsed_s = time.monotonic() - before
+        return self.metrics

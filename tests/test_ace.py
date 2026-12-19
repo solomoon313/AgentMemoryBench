@@ -70,6 +70,76 @@ ADD = dict(
 NOOP = dict(reasoning="Nothing new", operations=[])
 
 
+@pytest.mark.parametrize("role", ["reflect", "curate"])
+@pytest.mark.parametrize("finish,broken", [("length", '{"a":'), ("stop", '{"a":1' + " \n" * 160)])
+def test_vllm_recovery_is_per_call(adapter, monkeypatch, role, finish, broken):
+    import openai
+    from agentmemorybench.execution.retry import run_stage
+    from agentmemorybench.services import MEMORY
+
+    ctx, _, _ = adapter
+    monkeypatch.setitem(MEMORY, "provider", "vllm")
+    monkeypatch.setenv("AMB_MEMORY_API_KEY", "stub")
+    monkeypatch.setattr("agentmemorybench.execution.retry.time.sleep", lambda _: None)
+    requests = []
+    outputs = [REFLECT, NOOP, REFLECT, ADD]
+    index = int(role == "curate")
+    outputs.insert(index, broken)
+
+    def create(**kw):
+        requests.append(kw)
+        value = outputs.pop(0)
+        content = value if isinstance(value, str) else json.dumps(value)
+        choice = SimpleNamespace(
+            message=SimpleNamespace(content=content),
+            finish_reason=finish if value == broken else "stop",
+        )
+        return SimpleNamespace(
+            choices=[choice], usage=SimpleNamespace(prompt_tokens=13, completion_tokens=4)
+        )
+
+    monkeypatch.setattr(
+        openai,
+        "OpenAI",
+        lambda **kw: SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create)), close=lambda: None
+        ),
+    )
+    event = MemoryEvent(
+        0,
+        "locomo",
+        "qa",
+        [dict(role="user", content="Where?"), dict(role="assistant", content="Orchard")],
+        0,
+    )
+    with closing(ACE(ctx)) as bank:
+        usage = MemoryUsage()
+        metrics = run_stage(
+            "qa write",
+            bank.update,
+            event,
+            usage=usage,
+            position=0,
+            total_events=3,
+            progress=None,
+            retries=1,
+            global_pause=None,
+        )
+        assert usage.llm_calls == 3 and usage.actual_writes == 0
+        assert metrics == {"ace_fallback_calls": 1, "ace_fallback_tokens": 17}
+        assert bank.update(event, usage=MemoryUsage()) == metrics
+        clean = bank.update(replace(event, position=1), usage=MemoryUsage())
+        assert clean == {"ace_fallback_calls": 0, "ace_fallback_tokens": 0}
+    assert requests[index]["messages"] == requests[index + 1]["messages"]
+    assert len(requests) == 5
+    for i, req in enumerate(requests):
+        expected = {"chat_template_kwargs": {"enable_thinking": False}}
+        if i == index + 1:
+            expected["repetition_penalty"] = 1.05
+        assert req["extra_body"] == expected
+        assert req["max_tokens"] == 4096
+
+
 def test_same_pipeline(adapter):
     ctx, calls, responses = adapter
     events = [

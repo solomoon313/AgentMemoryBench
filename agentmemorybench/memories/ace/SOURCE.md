@@ -41,3 +41,18 @@ embedding-based bullet analyzer is disabled.
   before the stream commits. The next launch restores the last committed
   book and can reuse pending work. Positions identify events that added
   bullets to the book, not causal attribution of an answer.
+
+## Local vLLM recovery
+
+The initial request uses the original decoding settings. If a reply fails
+JSON parsing and either finishes with `length` or contains at least 90%
+whitespace over 256 or more characters, subsequent attempts for that
+event and role use `repetition_penalty=1.05`. This uses the existing stage
+retry budget. A fresh process starts with the original settings again.
+The prompt, 4096-token limit and output validation stay unchanged.
+
+The event receipt records the configured retry penalty. `ace_fallback_calls`
+and `ace_fallback_tokens` count returned penalized completions and their
+input plus output tokens within committed events. They are a subset of
+memory costs. Earlier events used no fallback. Attempts lost before a
+checkpoint and standalone probes are outside these totals.

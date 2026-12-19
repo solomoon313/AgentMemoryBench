@@ -4,6 +4,7 @@ import csv
 import json
 from pathlib import Path
 
+from ..memories.ace.memory import RECOVERY_FIELDS
 from ..memories.reme.memory import PHASE_FIELDS
 from ..memories.xskill.memory import METRICS as XSKILL_FIELDS
 from .efficiency import memory_metrics, reported_coverage
@@ -16,6 +17,8 @@ def report(root: Path, streams: list[str]):
         "search_calls update_calls search_elapsed_s update_elapsed_s snapshot_elapsed_s "
         "update_excl_snapshot_s memory_llm_calls embedding_calls rerank_calls judge_calls"
     ).split()
+    if any(slug.startswith("ace/") for slug in streams):
+        metrics.extend(RECOVERY_FIELDS)
     if any(slug.startswith("reme/") for slug in streams):
         metrics.extend(PHASE_FIELDS)
     if any(slug.startswith("xskill/") for slug in streams):
