@@ -223,9 +223,9 @@ def test_online_evolution(tmp_path, monkeypatch):
         calls = [json.loads(line) for line in log.read_text().splitlines()]
         split = [r for r in calls if r["stage"] == "split"]
         assert len(split) == 1 and split[0]["tools"] == ["submit_atom"]
-        assert (
-            json.loads((bank.store / "traj_000000.update.json").read_text())["split_last_line"] > 0
-        )
+        receipt = json.loads((bank.store / "traj_000000.update.json").read_text())
+        assert receipt["split_last_line"] > 0
+        assert receipt["max_context"] == MEMORY.get("max_context", 32768)
         assert calls[1]["stage"] == "cluster" and calls[1]["call"] == 1
         assert "Find earliest titles" not in log.read_text()
     ctx.completed = [{}]

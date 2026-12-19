@@ -81,7 +81,7 @@ def learn(root, name, info):
             model=os.environ["XSKILL_MODEL"],
             base_url=MEMORY.get("base_url", siliconflow.LOCAL_URL),
             api_key=siliconflow.api_key("XSkill"),
-            max_context=32768,
+            max_context=MEMORY.get("max_context", 32768),
             max_tokens=OUTPUT_LIMIT,
             temperature=0,
             extra_body=thinking_off(MEMORY.get("provider", "vllm")),
@@ -93,6 +93,7 @@ def learn(root, name, info):
         canary=dict(enabled=False),
     )
 
+    info["max_context"] = config["llm"]["max_context"]
     metrics = info["metrics"] = dict.fromkeys(METRICS, 0)
 
     def factory(stage, progress=""):

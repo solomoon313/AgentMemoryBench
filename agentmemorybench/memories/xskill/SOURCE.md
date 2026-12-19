@@ -27,6 +27,12 @@ replacements stop the update. No native file is synthesized on disk.
 
 ## Online learning protocol
 
+Set `memory.max_context` in the services TOML to match the learning server's
+input-plus-output window. The current configuration uses 131072 tokens.
+Legacy configs without this key default to 32768. Each new update receipt
+records the window. The learning reply cap remains 4096 tokens. Keep the
+change boundary when continuing a stream that began with a smaller window.
+
 Each event runs in a separate process so the upstream registry, tool context
 and SQLite handles cannot persist across streams. The online runner replaces
 wall-clock watcher polling with one synchronous learning pass per event.
