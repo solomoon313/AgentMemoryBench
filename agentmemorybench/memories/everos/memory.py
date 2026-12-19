@@ -2,6 +2,7 @@
 
 import asyncio
 import gc
+import json
 import os
 import shutil
 import sqlite3
@@ -48,6 +49,50 @@ def configure_llms(settings, key):
     profile.base_url = siliconflow.LOCAL_URL
     profile.api_key = SecretStr(os.getenv("EVEROS_PROFILE_VLLM_API_KEY", "").strip() or "local")
     profile.extra = {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}}
+
+
+def install_profile_repair(profile):
+    """EverOS 1.8 dates profile items during merge. The model cannot set that date."""
+    from everalgo.user_memory.profile._replies import _UpdateOutput
+    from everos.component.llm import openai_provider as provider
+    from pydantic import ValidationError
+
+    original = profile._attempt
+
+    async def attempt(request, response_format, attempt):
+        if response_format is not _UpdateOutput:
+            return await original(request, response_format, attempt)
+        completion = await profile._send(request)
+        profile._observe(completion, attempt)
+        text = provider._check_upstream(completion)
+        try:
+            return provider._validate(text, response_format)
+        except provider._AttemptFailedError as exc:
+            if not isinstance(exc.__cause__, ValidationError):
+                raise
+            indices = [
+                e["loc"][1]
+                for e in exc.__cause__.errors(include_input=False)
+                if e["type"] == "extra_forbidden"
+                and e["loc"][0] == "operations"
+                and e["loc"][2:] == ("update", "data", "_EpisodeExplicitItem", "observed_at")
+            ]
+            if not indices:
+                raise
+            reply = json.loads(text)
+            count = 0
+            for i in indices:
+                op = reply["operations"][i]
+                if op.get("type") == "explicit_info":
+                    del op["data"]["observed_at"]
+                    count += 1
+            if not count:
+                raise
+            valid = provider._validate(json.dumps(reply, ensure_ascii=False), response_format)
+            print(f"EverOS profile repair: removed {count} observed_at fields", flush=True)
+            return valid
+
+    profile._attempt = attempt
 
 
 def candidates(owners, results):
@@ -125,6 +170,7 @@ class EverOS:
             settings = Settings()
             configure_llms(settings, self.key)
             providers = build_providers(settings)
+            install_profile_repair(providers.llms.profile)
             self.profile_client = providers.llms.profile._client
             self.app = build_application(settings, providers=providers)
         finally:

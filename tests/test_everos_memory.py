@@ -1,6 +1,7 @@
 """B4 protocol and error propagation tests. No third-party service calls."""
 
 import asyncio
+import json
 from threading import BoundedSemaphore
 from types import SimpleNamespace
 
@@ -9,6 +10,45 @@ import pytest
 from agentmemorybench.memories.base import MemoryQuery, MemoryUsage
 from agentmemorybench.memories.everos.memory import EverOS, timeline, candidates
 from agentmemorybench.memories import retrieval
+
+
+def test_profile_update_host_date(capsys):
+    pytest.importorskip("everos")
+    from unittest.mock import AsyncMock
+    from everalgo.user_memory.profile._replies import _UpdateOutput
+    from everos.component.llm.openai_provider import OpenAIProvider, _AttemptFailedError
+    from agentmemorybench.memories.everos.memory import install_profile_repair
+
+    profile = OpenAIProvider(model="test", api_key="stub")
+    install_profile_repair(profile)
+    msg = SimpleNamespace(refusal=None, content="")
+    choice = SimpleNamespace(message=msg, finish_reason="stop")
+    profile._send = AsyncMock(
+        return_value=SimpleNamespace(model="test", choices=[choice], usage=None)
+    )
+    data = dict(category="hobby", evidence="quote", description="fact")
+    ops = [dict(action="update", index=i, type="explicit_info", data=data) for i in range(5)]
+    valid = json.dumps(dict(operations=ops))
+
+    async def check():
+        msg.content = valid
+        assert await profile._attempt({}, _UpdateOutput, 1) == valid
+        data["observed_at"] = 123
+        msg.content = json.dumps(dict(operations=ops))
+        assert json.loads(await profile._attempt({}, _UpdateOutput, 1)) == json.loads(valid)
+        assert profile._send.await_count == 2
+        choice.finish_reason = "length"
+        with pytest.raises(_AttemptFailedError, match="cut short"):
+            await profile._attempt({}, _UpdateOutput, 1)
+        choice.finish_reason = "stop"
+        del data["category"]
+        msg.content = json.dumps(dict(operations=ops))
+        with pytest.raises(_AttemptFailedError, match="validation"):
+            await profile._attempt({}, _UpdateOutput, 1)
+        await profile._client.close()
+
+    asyncio.run(check())
+    assert capsys.readouterr().out.count("removed 5 observed_at fields") == 1
 
 
 def test_timeout_after_restore_hides_query():

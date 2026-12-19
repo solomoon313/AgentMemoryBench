@@ -436,6 +436,10 @@ bash scripts/run.sh smoke --memory everos --jobs 1 --judge-jobs 1 --memory-jobs 
 The check writes two synthetic events and reopens their database. All LLM roles, including Profile, use the memory service.
 
 Each stream embeds EverOS 1.8.0 in chat mode with a private local root.
+For Episode profile updates rejected for an extra model-supplied
+`observed_at` on an explicit item, the adapter removes that field and runs
+the original validator again. EverOS retains control of timestamps during
+merge. Successful repairs are counted in the stream log.
 LoCoMo participants retain their names and distinct user IDs. QA and
 execution history including visible feedback belongs to observer. Session
 times are interpreted as UTC, turns advance by milliseconds and later
