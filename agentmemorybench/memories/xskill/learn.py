@@ -12,6 +12,19 @@ from ...services import MEMORY, thinking_off
 from .memory import TOOL_LIMIT
 
 
+def description_instructions(stage, prompt):
+    """Localize the discovery field at creation and editing, before Agno sees it."""
+    if stage == "cluster":
+        return prompt.replace("2-3 句中文", "2-3 句英文")
+    if stage == "edit":
+        return prompt.replace(
+            "description: |\n  <用 YAML",
+            "description: |\n  <整个 description 字段只用英文撰写，包括触发表述和导航。用 YAML",
+            1,
+        ).replace("按任务类型见正文索引、写完跑自检", "See the task index and run the final checks")
+    return prompt
+
+
 def learn(root, name, info):
     from xskill.agents import agent_tools
     from xskill.agents.agno_factory import make_default_factory
@@ -51,6 +64,9 @@ def learn(root, name, info):
         build = make_default_factory(config, stage=stage, spill_root=spill)
 
         def create(**kwargs):
+            kwargs["instructions"] = [
+                description_instructions(stage, text) for text in kwargs["instructions"]
+            ]
             agent = build(**kwargs, tool_call_limit=TOOL_LIMIT, retries=0)
             api = agent.model.get_client().chat.completions
             send = api.create

@@ -121,6 +121,7 @@ METHODS = {
         options=dict(
             protocol=xskill.PROTOCOL,
             revision=xskill.REVISION,
+            description_language="en",
             model_source="agent",
             base_url=siliconflow.LOCAL_URL,
             agno="3.3.4",

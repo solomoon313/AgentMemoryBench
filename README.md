@@ -480,12 +480,14 @@ model call.
 
 ### B6 online XSkill
 
-Protocol v5 keeps Agno's 20-tool limit per learning agent. After 20 tool
+Protocol v6 asks the cluster and edit agents for English skill descriptions.
+Use a fresh output directory when switching from v5. It keeps Agno's
+20-tool limit per learning agent. After 20 tool
 requests or 20 model calls, the next completion has no tools. Each stage
 still validates its output. The promotion
 threshold stays at 10 and each learning model response allows 4,096 tokens.
-Claude Code and Docker keep their own budgets. Use a fresh output directory
-for v5. During writes, status.md shows the last completed learning call.
+Claude Code and Docker keep their own budgets. During writes, status.md
+shows the last completed learning call.
 Each attempt saves timing, tokens, tool names and argument hashes under
 `xskill/traj_*.calls.jsonl` without logging prompts or argument values.
 

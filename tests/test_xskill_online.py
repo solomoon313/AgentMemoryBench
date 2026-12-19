@@ -37,6 +37,10 @@ def scripted_worker():
         msgs = kwargs["messages"]
         n = sum(m["role"] == "tool" for m in msgs)
         prompt = str(msgs)
+        if "new_skill_folder" in tools:
+            assert "2-3 句英文" in prompt and "2-3 句中文" not in prompt
+        if "write_file" in tools and "submit_atom" not in tools:
+            assert "整个 description 字段只用英文撰写" in prompt
         repeat = os.getenv("AMB_TEST_REPEAT") and "submit_atom" in tools
         if not repeat and tools and n and "error:" in str(msgs[-1].get("content", ""))[:60]:
             print(str(msgs[-1])[:320], file=sys.stderr)

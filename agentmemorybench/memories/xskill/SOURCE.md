@@ -34,8 +34,11 @@ Both successful and unsuccessful scored episodes provide scalar feedback.
 An unscored session is one dated user message. No task references are added.
 
 TaskAgent.run splits the Markdown. For every atom, process_atom_task runs
-TaskClusterAgent with its original tools. The original prompts control routing
-and scoring. The default candidate threshold is 10 per skill. Only main
+TaskClusterAgent with its original tools. AMB v6 changes the requested
+description language to English in both TaskClusterAgent creation instructions
+and the SkillEditAgent frontmatter schema, including its navigation example.
+TaskAgent, routing and scoring rules, body language and Claude's skill selection
+are unchanged. The default candidate threshold is 10 per skill. Only main
 versions are copied to Claude Code. No vector lookup is run by AMB.
 SkillEditAgent.maybe_run retains the upstream requirement that a main skill
 has been used before it can be edited. For that gate, a verified load earns
@@ -43,12 +46,12 @@ one record with the mean TaskAgent UX score for the episode. Model-reported
 names remain in the atom records. No description optimization or traffic
 split runs. An accepted staging change merges into main immediately.
 
-AMB v5 uses the configured memory model through the original Agno factory.
+Since v5, AMB uses the configured memory model through the original Agno factory.
 Agno 3.3.4 can keep offering tools after refusing further executions.
 For each learning agent (split, cluster, edit), AMB removes tools for
 one final completion after 20 requested tools or 20 completions. A tool
-request on this final turn fails the update. AMB keeps the upstream
-prompts and output validation. This limit does not apply to
+request on this final turn fails the update. AMB keeps upstream output
+validation. This limit does not apply to
 the task-solving Claude process. A memory slot covers a serial learning pass
 with a 600-second timeout. Failed updates roll back to the previous snapshot.
 Successful updates save the skill repositories, candidates, atoms and
