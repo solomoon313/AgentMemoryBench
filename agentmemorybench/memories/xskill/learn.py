@@ -3,6 +3,8 @@
 import json
 import os
 import sys
+import time
+from hashlib import sha256
 from pathlib import Path
 
 from ... import siliconflow
@@ -45,17 +47,27 @@ def learn(root, name, info):
         canary=dict(enabled=False),
     )
 
-    def factory(stage):
+    def factory(stage, progress=""):
         build = make_default_factory(config, stage=stage, spill_root=spill)
 
         def create(**kwargs):
             agent = build(**kwargs, tool_call_limit=TOOL_LIMIT, retries=0)
             api = agent.model.get_client().chat.completions
             send = api.create
+            calls = requested = 0
 
             def counted(**params):
+                nonlocal calls, requested
                 if info.get("error"):
                     raise RuntimeError(info["error"])
+                # Agno 3.3.4 skips excess executions but continues offering tools.
+                final = requested >= TOOL_LIMIT or calls >= TOOL_LIMIT
+                if final:
+                    params.pop("tools", None)
+                    params.pop("tool_choice", None)
+                    params.pop("parallel_tool_calls", None)
+                calls += 1
+                started = time.monotonic()
                 try:
                     reply = send(**params)
                 except Exception as exc:
@@ -69,6 +81,32 @@ def learn(root, name, info):
                 u = reply.usage
                 info["tokens"].append([u.prompt_tokens, u.completion_tokens] if u else [None, None])
                 info["stages"].append(stage)
+                choice = reply.choices[0]
+                tools = choice.message.tool_calls or []
+                requested += len(tools)
+                last = params["messages"][-1]
+                row = dict(
+                    event=name,
+                    stage=stage,
+                    progress=progress,
+                    call=calls,
+                    requested=requested,
+                    final=final,
+                    finish=choice.finish_reason,
+                    tokens=info["tokens"][-1],
+                    seconds=round(time.monotonic() - started, 3),
+                    tools=[t.function.name for t in tools],
+                    args_hash=[
+                        sha256(t.function.arguments.encode()).hexdigest()[:12] for t in tools
+                    ],
+                    previous_tool_error=last["role"] == "tool"
+                    and str(last.get("content")).lower().startswith("error:"),
+                )
+                with open(os.environ["AMB_XSKILL_PROGRESS"], "a", encoding="utf8") as log:
+                    print(json.dumps(row), file=log)
+                if final and tools:
+                    info["error"] = f"{stage}: tool request after final tool-free turn"
+                    raise RuntimeError(info["error"])
                 return reply
 
             api.create = counted
@@ -80,14 +118,14 @@ def learn(root, name, info):
         traj_id=name, traj_path=traj / f"{name}.md"
     )
     meta = json.loads((traj / f"{name}.json").read_text(encoding="utf8"))
-    for atom in atoms:
+    for index, atom in enumerate(atoms, 1):
         result = process_atom_task(
             atom_id=atom.atom_id,
             config=config,
             skill_dir=skills,
             store=store,
             embed_client=None,
-            agno_agent_factory=factory("cluster"),
+            agno_agent_factory=factory("cluster", f"{index}/{len(atoms)}"),
             db_path=db,
             spill_root=spill,
         )

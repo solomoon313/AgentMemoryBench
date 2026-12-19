@@ -1,6 +1,7 @@
 """Real XSkill + Agno with scripted OpenAI completions, no paid provider."""
 
 import json
+import os
 import subprocess
 import sys
 from contextlib import closing
@@ -30,14 +31,18 @@ def scripted_worker():
         if MEMORY.get("provider", "vllm") == "vllm":
             body = body["chat_template_kwargs"]
         assert body["enable_thinking"] is False
-        tools = [t["function"]["name"] for t in kwargs["tools"]]
+        tools = [t["function"]["name"] for t in kwargs.get("tools", [])]
         msgs = kwargs["messages"]
         n = sum(m["role"] == "tool" for m in msgs)
         prompt = str(msgs)
-        if n and "error:" in str(msgs[-1].get("content", ""))[:60]:
+        repeat = os.getenv("AMB_TEST_REPEAT") and "submit_atom" in tools
+        if not repeat and tools and n and "error:" in str(msgs[-1].get("content", ""))[:60]:
             print(str(msgs[-1])[:320], file=sys.stderr)
         slug = "sql-extrema"
-        if "submit_atom" in tools:
+        if not tools:
+            assert n == 20 and os.getenv("AMB_TEST_REPEAT")
+            actions = []
+        elif "submit_atom" in tools:
             line = int(re.search(r"\[line:(\d+)\]", prompt)[1])
             actions = [
                 (
@@ -52,6 +57,8 @@ def scripted_worker():
                     ),
                 )
             ]
+            if repeat:
+                actions *= 24
         elif "add_task_to_skill" in tools:
             atom = re.search(r"atom_traj_\d+_\d+", prompt)[0]
             actions = []
@@ -127,6 +134,8 @@ def test_online_evolution(tmp_path, monkeypatch):
         assert cmd[2] == "agentmemorybench.memories.xskill.learn"
         assert kwargs["env"]["XSKILL_MODEL"] == MEMORY.get("model", "test-agent")
         assert kwargs["env"][siliconflow.key_name("XSkill")] == "stub"
+        if cmd[-1] == "traj_000000":
+            kwargs["env"]["AMB_TEST_REPEAT"] = "1"
         result = run([sys.executable, str(Path(__file__).resolve()), *cmd[3:]], **kwargs)
         return result
 
@@ -147,6 +156,13 @@ def test_online_evolution(tmp_path, monkeypatch):
             usage=usage,
         )
         assert not list(bank.skills_dir.iterdir()) and usage.llm_calls > 0
+        log = next(bank.store.glob("traj_000000.*.calls.jsonl"))
+        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        split = [r for r in calls if r["stage"] == "split"]
+        assert len(split) == 21 and split[-1]["final"] and not split[-1]["tools"]
+        assert split[-1]["requested"] == 20
+        assert calls[21]["stage"] == "cluster" and calls[21]["call"] == 1
+        assert "Find earliest titles" not in log.read_text()
     ctx.completed = [{}]
     with closing(XSkill(ctx)) as bank:
         bank.update(

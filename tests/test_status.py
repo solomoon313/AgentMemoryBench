@@ -6,6 +6,37 @@ from unittest.mock import Mock
 from agentmemorybench import status
 
 
+def test_xskill_live_progress(tmp_path, monkeypatch):
+    monkeypatch.setattr(status, "hardware", lambda: [])
+    args = SimpleNamespace(
+        memory=["xskill"],
+        seeds=[1],
+        suite="smoke",
+        model="test",
+        jobs=1,
+        judge_jobs=1,
+        memory_jobs=1,
+        retries=0,
+        resume=None,
+    )
+    slug = "db/seed-1/locomo-6"
+    name = "xskill/" + slug
+    plan = tmp_path / "plans" / slug
+    plan.mkdir(parents=True)
+    (plan / "manifest.json").write_text('{"events":[{"kind":"session"},{"kind":"qa"}]}')
+    monitor = status.Monitor(tmp_path, {name: (slug, "xskill")}, args)
+    monitor.update(name, 0, 2, "session write", "running", None, None, None)
+    live = status.progress_file(tmp_path / "runs" / name)
+    try:
+        live.write_text(
+            json.dumps(dict(event="traj_000000", stage="cluster", progress="1/3", call=4))
+        )
+        monitor.write("RUNNING")
+        assert "cluster 1/3 · 4 calls" in monitor.path.read_text(encoding="utf8")
+    finally:
+        live.unlink(missing_ok=True)
+
+
 def test_resource_metrics_and_missing_services(monkeypatch):
     monkeypatch.setattr(status.subprocess, "check_output", lambda *a, **kw: "0, 55, 83294, 97871\n")
     metrics = b'vllm:num_requests_running{engine="0"} 3\nvllm:num_requests_waiting{engine="0"} 1\nvllm:kv_cache_usage_perc{engine="0"} 0.25\n'

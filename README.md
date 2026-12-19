@@ -480,11 +480,14 @@ model call.
 
 ### B6 online XSkill
 
-Protocol v4 passes the thinking switch through vLLM chat template arguments.
-It permits 20 tool calls per Agno learning agent run. The promotion
+Protocol v5 keeps Agno's 20-tool limit per learning agent. After 20 tool
+requests or 20 model calls, the next completion has no tools. Each stage
+still validates its output. The promotion
 threshold stays at 10 and each learning model response allows 4,096 tokens.
-Claude Code and Docker keep their own budgets. Use a new output root for v2
-if you already started an eight-call XSkill batch.
+Claude Code and Docker keep their own budgets. Use a fresh output directory
+for v5. During writes, status.md shows the last completed learning call.
+Each attempt saves timing, tokens, tool names and argument hashes under
+`xskill/traj_*.calls.jsonl` without logging prompts or argument values.
 
 Use the existing Claude Code installation and an isolated Python 3.13
 environment. The check runs the upstream Agno agents with scripted provider

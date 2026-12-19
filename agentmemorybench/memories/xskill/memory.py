@@ -6,9 +6,10 @@ import shutil
 import subprocess
 import sys
 import time
+from hashlib import sha256
 from contextlib import nullcontext
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from ... import siliconflow
@@ -17,8 +18,14 @@ from ..base import MemoryEvent, MemoryUsage
 from .trajectory import convert, recover_from_proxy
 
 REVISION = "4cc4bf1f6ab8a132ee4114215588621a4278280c"
-PROTOCOL = "xskill-native-online-v4"
+PROTOCOL = "xskill-native-online-v5"
 TOOL_LIMIT = 20
+
+
+def progress_file(run):
+    # Local to the batch host. Avoid appending individual model calls on OSS.
+    key = sha256(str(run.resolve()).encode()).hexdigest()[:24]
+    return Path(gettempdir()) / f"amb-xskill-{key}.jsonl"
 
 
 class XSkill:
@@ -139,20 +146,28 @@ class XSkill:
         )
         if MEMORY:
             env["AMB_SERVICES_JSON"] = json.dumps({"memory": MEMORY})
+        live = progress_file(self.store.parent)
+        env["AMB_XSKILL_PROGRESS"] = str(live)
         with self.slots if self.slots is not None else nullcontext():
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "agentmemorybench.memories.xskill.learn",
-                    str(self.root),
-                    name,
-                ],
-                env=env,
-                capture_output=True,
-                encoding="utf8",
-                timeout=600,
-            )
+            live.unlink(missing_ok=True)
+            try:
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "agentmemorybench.memories.xskill.learn",
+                        str(self.root),
+                        name,
+                    ],
+                    env=env,
+                    capture_output=True,
+                    encoding="utf8",
+                    timeout=600,
+                )
+            finally:
+                if live.exists():
+                    shutil.copyfile(live, self.store / f"{name}.{time.time_ns()}.calls.jsonl")
+                    live.unlink(missing_ok=True)
         if result.returncode:
             raise RuntimeError(siliconflow.redact(result.stderr[-800:]))
         return json.loads((self.root / "result.json").read_text(encoding="utf8"))

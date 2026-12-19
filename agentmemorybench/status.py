@@ -17,6 +17,7 @@ from .evaluation.efficiency import memory_metrics, reported_coverage, token_cove
 from .memories.registry import METHODS
 from .services import JUDGE, MEMORY
 from .memories.reme.memory import PHASE_FIELDS
+from .memories.xskill.memory import progress_file
 
 INTERVAL = 30
 BEIJING = timezone(timedelta(hours=8))
@@ -320,6 +321,14 @@ class Monitor:
             ]
         )
         for name, (start, last, n, total, phase, status) in self.live.items():
+            if name.startswith("xskill/") and "write" in phase and status == "running":
+                live = progress_file(self.path.parent / "runs" / name)
+                try:
+                    row = json.loads(live.read_text(encoding="utf8").splitlines()[-1])
+                    if row["event"] == f"traj_{n:06d}":
+                        phase += f" · {row['stage']} {row['progress']} · {row['call']} calls"
+                except (OSError, IndexError, json.JSONDecodeError):
+                    pass  # First request in flight, or the child just closed the log.
             lines.append(
                 f"| {name} | {n}/{total} | {phase} | {duration(now - start)} | {duration(now - last)} |"
             )

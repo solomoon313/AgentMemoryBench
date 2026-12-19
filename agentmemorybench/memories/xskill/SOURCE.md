@@ -43,10 +43,12 @@ one record with the mean TaskAgent UX score for the episode. Model-reported
 names remain in the atom records. No description optimization or traffic
 split runs. An accepted staging change merges into main immediately.
 
-AMB v4 passes the no-thinking setting via chat_template_kwargs and
-runs the task model through the original Agno factory using local
-vLLM. As in v2, each learning agent is allowed 20 tool calls
-per learning agent run (split, cluster, edit). This limit does not apply to
+AMB v5 uses the configured memory model through the original Agno factory.
+Agno 3.3.4 can keep offering tools after refusing further executions.
+For each learning agent (split, cluster, edit), AMB removes tools for
+one final completion after 20 requested tools or 20 completions. A tool
+request on this final turn fails the update. AMB keeps the upstream
+prompts and output validation. This limit does not apply to
 the task-solving Claude process. A memory slot covers a serial learning pass
 with a 600-second timeout. Failed updates roll back to the previous snapshot.
 Successful updates save the skill repositories, candidates, atoms and
