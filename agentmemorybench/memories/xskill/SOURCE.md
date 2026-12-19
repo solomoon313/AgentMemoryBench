@@ -60,7 +60,9 @@ one final completion after 20 requested tools or 20 completions. A tool
 request on this final turn fails the update. AMB keeps upstream output
 validation. This limit does not apply to
 the task-solving Claude process. A memory slot covers a serial learning pass
-with a 600-second timeout. Failed updates roll back to the previous snapshot.
+with a 1,800-second subprocess timeout. This includes all three learning
+phases. The request timeout, 4,096-token output budget, and tool limits are
+unchanged. Failed updates roll back to the previous snapshot.
 Successful updates save the skill repositories, candidates, atoms and
 trajectories before writing the event receipt. A receipt can recover an
 update that finished before AMB saved the corresponding done checkpoint.

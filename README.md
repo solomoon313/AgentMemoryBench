@@ -492,6 +492,22 @@ shows the last completed learning call.
 Each attempt saves timing, tokens, tool names and argument hashes under
 `xskill/traj_*.calls.jsonl` without logging prompts or argument values.
 
+The XSkill learning subprocess has a 1,800-second timeout per event attempt.
+The XSkill section of `status.md` and stream totals in `summary.csv` report
+split, cluster and edit calls, input plus output tokens, and elapsed seconds.
+Edit time includes internal editor retries. Forced finals count tool-free
+wrap-up requests. Reaching 4,096 output tokens and returning a length finish
+are separate diagnostics. These totals cover committed updates, including
+restored receipts. Inspect attempt logs for failures. Older receipts lack the
+breakdown and cannot be used to infer zero costs.
+
+Publications include revisions. Availability counts QA and execution targets
+with at least one published skill before acting. Invocation and load target
+counts deduplicate within each target. Raw invocation and load counts retain
+repeated calls. Only calls to published XSkill names count. A load requires
+both a successful tool result and a linked skill body. This does not establish
+that the skill improved the answer.
+
 Use the existing Claude Code installation and an isolated Python 3.13
 environment. The check runs the upstream Agno agents with scripted provider
 replies. Smoke and stage runs use the configured memory and judge services.

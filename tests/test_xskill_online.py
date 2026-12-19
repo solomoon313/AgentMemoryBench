@@ -131,6 +131,19 @@ def scripted_worker():
     learn.main()
 
 
+def test_edit_budget_separates_length_from_forced_final():
+    from agentmemorybench.memories.xskill.learn import METRICS, record_call
+
+    metrics = dict.fromkeys(METRICS, 0)
+    record_call(metrics, dict(stage="edit", tokens=[101, 4096], finish="tool_calls", final=False))
+    record_call(metrics, dict(stage="edit", tokens=[102, 2], finish="length", final=True))
+    assert metrics["edit_calls"] == 2 and metrics["edit_tokens"] == 4301
+    assert metrics["edit_output_cap"] == metrics["edit_forced_finals"] == 1
+    assert metrics["edit_length_finishes"] == 1
+    record_call(metrics, dict(stage="edit", tokens=[None, None], finish="stop", final=False))
+    assert metrics["edit_tokens"] is None and metrics["edit_output_cap"] is None
+
+
 def test_stop_only_after_accepted_last_boundary(tmp_path):
     pytest.importorskip("xskill")
     from agno.tools.function import FunctionCall
@@ -178,6 +191,7 @@ def test_online_evolution(tmp_path, monkeypatch):
 
     def local(cmd, **kwargs):
         assert cmd[2] == "agentmemorybench.memories.xskill.learn"
+        assert kwargs["timeout"] == 1800
         assert kwargs["env"]["XSKILL_MODEL"] == MEMORY.get("model", "test-agent")
         assert kwargs["env"][siliconflow.key_name("XSkill")] == "stub"
         if cmd[-1] == "traj_000000":
@@ -216,9 +230,11 @@ def test_online_evolution(tmp_path, monkeypatch):
         assert "Find earliest titles" not in log.read_text()
     ctx.completed = [{}]
     with closing(XSkill(ctx)) as bank:
-        bank.update(
+        first = bank.update(
             MemoryEvent(1, "dbbench-std", "execution", [], 1, native_log=raw), usage=MemoryUsage()
         )
+        assert first["skills_published"] == 1
+        assert first["skill_available_targets"] == first["skill_invocations"] == 0
         skill = bank.skills_dir / "sql-extrema" / "SKILL.md"
         assert "traj_000001" in skill.read_text()
         assert not (skill.parent / ".git").exists()
@@ -227,10 +243,11 @@ def test_online_evolution(tmp_path, monkeypatch):
         assert not list(bank.skills_dir.iterdir())
         with monkeypatch.context() as patch:
             patch.setattr(bank, "_learn", lambda name: pytest.fail("unexpected replay"))
-            bank.update(
+            restored = bank.update(
                 MemoryEvent(1, "dbbench-std", "execution", [], 1, native_log=raw),
                 usage=MemoryUsage(),
             )
+            assert restored == first
         assert "traj_000001" in (bank.skills_dir / "sql-extrema" / "SKILL.md").read_text()
     ctx.completed.append({})
     with closing(XSkill(ctx)) as bank:
@@ -243,7 +260,13 @@ def test_online_evolution(tmp_path, monkeypatch):
                 bank.update(MemoryEvent(2, "locomo", "qa", [], 0, native_log=raw), usage=usage)
             assert "traj_000001" in (bank.skills_dir / "sql-extrema" / "SKILL.md").read_text()
             assert not (bank.store / "traj_000002.update.json").exists()
-        bank.update(MemoryEvent(2, "locomo", "qa", [], 0, native_log=raw), usage=usage)
+        final = bank.update(MemoryEvent(2, "locomo", "qa", [], 0, native_log=raw), usage=usage)
+        assert final["skill_available_targets"] == final["skill_invoked_targets"] == 1
+        assert final["skill_loaded_targets"] == final["skill_loads"] == 1
+        for phase in ("split", "cluster", "edit"):
+            assert final[f"{phase}_elapsed_s"] > 0
+            assert final[f"{phase}_tokens"] == 13 * final[f"{phase}_calls"]
+        assert sum(final[f"{p}_calls"] for p in ("split", "cluster", "edit")) == usage.llm_calls
         assert usage.actual_writes == 1 and usage.llm_input_tokens == usage.llm_calls * 10
         assert "traj_000002" in (bank.skills_dir / "sql-extrema" / "SKILL.md").read_text()
         audit = json.loads((bank.store / "traj_000002.update.json").read_text())

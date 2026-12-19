@@ -9,7 +9,22 @@ from pathlib import Path
 
 from ... import siliconflow
 from ...services import MEMORY, thinking_off
-from .memory import TOOL_LIMIT
+from ..base import _add
+from .memory import METRICS, OUTPUT_LIMIT, TOOL_LIMIT
+
+
+def record_call(metrics, row):
+    phase = row["stage"]
+    prompt, completion = row["tokens"]
+    metrics[f"{phase}_calls"] += 1
+    key = f"{phase}_tokens"
+    metrics[key] = _add(metrics[key], _add(prompt, completion))
+    metrics[f"{phase}_forced_finals"] += int(row["final"])
+    metrics[f"{phase}_length_finishes"] += int(row["finish"] == "length")
+    key = f"{phase}_output_cap"
+    metrics[key] = _add(
+        metrics[key], None if completion is None else int(completion >= OUTPUT_LIMIT)
+    )
 
 
 def description_instructions(stage, prompt):
@@ -67,7 +82,7 @@ def learn(root, name, info):
             base_url=MEMORY.get("base_url", siliconflow.LOCAL_URL),
             api_key=siliconflow.api_key("XSkill"),
             max_context=32768,
-            max_tokens=4096,
+            max_tokens=OUTPUT_LIMIT,
             temperature=0,
             extra_body=thinking_off(MEMORY.get("provider", "vllm")),
             max_retries=1,
@@ -77,6 +92,8 @@ def learn(root, name, info):
         skill_opt=dict(enabled=False),
         canary=dict(enabled=False),
     )
+
+    metrics = info["metrics"] = dict.fromkeys(METRICS, 0)
 
     def factory(stage, progress=""):
         build = make_default_factory(config, stage=stage, spill_root=spill)
@@ -138,6 +155,7 @@ def learn(root, name, info):
                     previous_tool_error=last["role"] == "tool"
                     and str(last.get("content")).lower().startswith("error:"),
                 )
+                record_call(metrics, row)
                 with open(os.environ["AMB_XSKILL_PROGRESS"], "a", encoding="utf8") as log:
                     print(json.dumps(row), file=log)
                 if final and tools:
@@ -150,10 +168,26 @@ def learn(root, name, info):
 
         return create
 
+    meta = json.loads((traj / f"{name}.json").read_text(encoding="utf8"))
+    # Only previously published XSkill skills count. Exclude Claude built-ins
+    # and tools used by the learning agents themselves.
+    if meta["source"] != "locomo_session":
+        available = {p.name for p in (root / "published").iterdir() if (p / "SKILL.md").is_file()}
+        calls = [c for c in meta["skill_calls"] if c["name"] in available]
+        loads = sum(c["success"] and c["body_seen"] for c in calls)
+        metrics.update(
+            skill_available_targets=int(bool(available)),
+            skill_invoked_targets=int(bool(calls)),
+            skill_loaded_targets=int(bool(loads)),
+            skill_invocations=len(calls),
+            skill_loads=loads,
+        )
+    started = time.monotonic()
     atoms = TaskAgent(agno_agent_factory=factory("split"), store=store, skill_dir=skills).run(
         traj_id=name, traj_path=traj / f"{name}.md"
     )
-    meta = json.loads((traj / f"{name}.json").read_text(encoding="utf8"))
+    metrics["split_elapsed_s"] = time.monotonic() - started
+    started = time.monotonic()
     for index, atom in enumerate(atoms, 1):
         result = process_atom_task(
             atom_id=atom.atom_id,
@@ -177,6 +211,7 @@ def learn(root, name, info):
             )
         )
 
+    metrics["cluster_elapsed_s"] = time.monotonic() - started
     context = agent_tools.create_agent_tool_context(
         skill_dir=skills,
         data_dir=skills,
@@ -214,14 +249,17 @@ def learn(root, name, info):
                     traj_root=traj,
                 )
                 if branch == "baby" or editor._main_has_ux_score():
+                    started = time.monotonic()
                     if not editor.maybe_run():
                         raise RuntimeError(f"Skill edit did not commit: {folder.name}")
                     if branch == "main" and not merge_staging_to_main(folder):
                         raise RuntimeError(f"Could not promote {folder.name}")
                     info["published"].append(folder.name)
+                    metrics["edit_elapsed_s"] += time.monotonic() - started
             if current_branch(str(folder)) == "main":
                 main.append(folder.name)
     info["loaded"] = meta["used_skills"]
+    metrics["skills_published"] = len(info["published"])
     (root / "main.json").write_text(json.dumps(main), encoding="utf8")
 
 

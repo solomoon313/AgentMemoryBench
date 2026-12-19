@@ -20,6 +20,21 @@ from .trajectory import convert, recover_from_proxy
 REVISION = "4cc4bf1f6ab8a132ee4114215588621a4278280c"
 PROTOCOL = "xskill-native-online-v7"
 TOOL_LIMIT = 20
+UPDATE_TIMEOUT = 1800
+OUTPUT_LIMIT = 4096
+PHASES = ("split", "cluster", "edit")
+METRICS = tuple(
+    f"{phase}_{field}"
+    for phase in PHASES
+    for field in ("calls", "tokens", "elapsed_s", "forced_finals", "output_cap", "length_finishes")
+) + (
+    "skills_published",
+    "skill_available_targets",
+    "skill_invoked_targets",
+    "skill_loaded_targets",
+    "skill_invocations",
+    "skill_loads",
+)
 
 
 def progress_file(run):
@@ -72,7 +87,7 @@ class XSkill:
             for pair in info["tokens"]:
                 usage.add_llm(*pair)
             usage.actual_writes = len(info["published"])
-            return
+            return info.get("metrics")
         if event.kind == "session":
             source = "locomo_session"
             raw = json.dumps(dict(type="user", message=dict(content=event.messages[0]["content"])))
@@ -111,6 +126,7 @@ class XSkill:
             self._snapshot(i + 1)
             shutil.copyfile(self.root / "result.json", receipt)
             usage.snapshot_elapsed_s = time.monotonic() - before
+            return info["metrics"]
         except Exception:
             self.close()
             self._restore(i)
@@ -162,7 +178,7 @@ class XSkill:
                     env=env,
                     capture_output=True,
                     encoding="utf8",
-                    timeout=600,
+                    timeout=UPDATE_TIMEOUT,
                 )
             finally:
                 if live.exists():

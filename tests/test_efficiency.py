@@ -124,6 +124,51 @@ def test_memory_timing_and_legacy_costs():
     assert totals["update_excl_snapshot_s"] == 5.25
 
 
+def test_xskill_report_and_status(tmp_path):
+    import csv
+    from collections import Counter
+
+    from agentmemorybench import batch, status
+    from agentmemorybench.evaluation.efficiency import summarize
+    from agentmemorybench.memories.xskill.memory import METRICS
+
+    rows = []
+    stats = Counter()
+    for kind in ("session", "qa", "execution"):
+        row = dict(kind=kind, reward=1, elapsed_s=2, update_elapsed_s=1)
+        update = MemoryUsage(actual_writes=int(kind == "session"))
+        update.add_llm(3, 7)
+        cost = event_cost(row, None, MemoryUsage(), update, dict(judge_calls=0))
+        cost.update(dict.fromkeys(METRICS, 0))
+        cost.update(
+            split_calls=1,
+            split_tokens=10,
+            split_elapsed_s=0.5,
+            skills_published=update.actual_writes,
+            skill_available_targets=int(kind != "session"),
+            skill_invoked_targets=int(kind == "qa"),
+            skill_loaded_targets=int(kind == "qa"),
+            skill_invocations=2 * int(kind == "qa"),
+            skill_loads=int(kind == "qa"),
+        )
+        row["cost"] = cost
+        status.count_event(stats, row)
+        rows.append(row)
+    report = summarize(rows)
+    report.update(qa_correct=1, execution_successes=1, wall_elapsed_s=7)
+    path = tmp_path / "runs/xskill/db"
+    path.mkdir(parents=True)
+    (path / "cost.json").write_text(json.dumps(report))
+    batch.report(tmp_path, ["xskill/db"])
+    with (tmp_path / "summary.csv").open() as file:
+        record = next(csv.DictReader(file))
+    assert record["split_tokens"] == "30" and record["skill_available_targets"] == "2"
+    assert record["skill_loads"] == "1" and record["skill_invocations"] == "2"
+    text = "\n".join(status.pooled_metrics({"xskill": stats, "reme": Counter()}))
+    assert "### ReMe" in text and "| split | 3 | 30 | 1.50 |" in text
+    assert "invoked on 1/2 eligible targets" in text and "successful body loads 1/2 calls" in text
+
+
 def test_memory_report_includes_timings_and_calls(tmp_path):
     import csv
 

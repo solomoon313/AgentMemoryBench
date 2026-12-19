@@ -17,7 +17,8 @@ from .evaluation.efficiency import memory_metrics, reported_coverage, token_cove
 from .memories.registry import METHODS
 from .services import JUDGE, MEMORY
 from .memories.reme.memory import PHASE_FIELDS
-from .memories.xskill.memory import progress_file
+from .memories.xskill.memory import METRICS as XSKILL_FIELDS
+from .memories.xskill.memory import PHASES, progress_file
 
 INTERVAL = 30
 BEIJING = timezone(timedelta(hours=8))
@@ -55,7 +56,7 @@ def add_counts(stats, costs, qa, execution, correct, successes, coverage=None):
             stats["known_tokens"] += coverage["known_agent_tokens"]
     stats.update(qa=qa, execution=execution, correct=correct, successes=successes)
     costs = memory_metrics(costs)
-    for key in (*FIELDS, *PHASE_FIELDS):
+    for key in (*FIELDS, *PHASE_FIELDS, *XSKILL_FIELDS):
         if costs.get(key) is None:
             stats["unknown_" + key] = 1
         else:
@@ -157,7 +158,7 @@ def pooled_metrics(groups):
             f"{metric('memory_llm_calls')} | {metric('embedding_calls')} | {metric('rerank_calls')} |"
         )
         if m == "reme":
-            memory_details = [
+            memory_details += [
                 "",
                 "### ReMe",
                 "",
@@ -165,6 +166,28 @@ def pooled_metrics(groups):
                 "|---|---:|---:|---:|---:|---:|---:|",
                 f"| AutoMemory (daily) | {metric('auto_memory_runs')} | {metric('auto_memory_calls')} | {metric('auto_memory_tokens')} | {metric('auto_memory_elapsed_s', 1)} | {metric('daily_created')} | {metric('daily_updated')} |",
                 f"| AutoDream (digest) | {metric('auto_dream_runs')} | {metric('auto_dream_calls')} | {metric('auto_dream_tokens')} | {metric('auto_dream_elapsed_s', 1)} | {metric('digest_created')} | {metric('digest_updated')} |",
+            ]
+        if m == "xskill":
+            memory_details += [
+                "",
+                "### XSkill",
+                "",
+                "| Phase | LLM calls | Tokens | Seconds | Forced finals | At output cap | Length finishes |",
+                "|---|---:|---:|---:|---:|---:|---:|",
+            ]
+            for phase in PHASES:
+                memory_details.append(
+                    f"| {phase} | {metric(phase+'_calls')} | {metric(phase+'_tokens')} | "
+                    f"{metric(phase+'_elapsed_s', 1)} | {metric(phase+'_forced_finals')} | "
+                    f"{metric(phase+'_output_cap')} | {metric(phase+'_length_finishes')} |"
+                )
+            memory_details += [
+                "",
+                f"Publications {metric('skills_published')} · available on "
+                f"{metric('skill_available_targets')}/{n} targets · invoked on "
+                f"{metric('skill_invoked_targets')}/{metric('skill_available_targets')} eligible targets "
+                f"· loaded on {metric('skill_loaded_targets')} targets "
+                f"· successful body loads {metric('skill_loads')}/{metric('skill_invocations')} calls",
             ]
     return lines + memory + memory_details
 

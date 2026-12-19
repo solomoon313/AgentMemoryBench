@@ -9,7 +9,7 @@ from agentmemorybench.checkpoints import load_completed
 from agentmemorybench.evaluation.efficiency import TOKEN_FIELDS, agent_usage
 from agentmemorybench.execution import event
 from agentmemorybench.memories.registry import settings_for
-from agentmemorybench.memories.xskill.memory import XSkill
+from agentmemorybench.memories.xskill.memory import METRICS, XSkill
 from agentmemorybench.memories.xskill.trajectory import recover_from_proxy
 from scripts.audit_tokens import audit_stream
 
@@ -195,7 +195,9 @@ def test_xskill_resume_missing_native_log(tmp_path, monkeypatch):
     settings = dict(memory="xskill", model="test", resume_dir=root, retries=0)
 
     def learn(bank, name):
-        info = dict(tokens=[], published=[])
+        metrics = dict.fromkeys(METRICS, 0)
+        metrics.update(split_calls=1, split_tokens=17)
+        info = dict(tokens=[[15, 2]], published=[], metrics=metrics)
         (bank.root / "main.json").write_text("[]")
         (bank.root / "result.json").write_text(json.dumps(info))
         return info
@@ -208,6 +210,8 @@ def test_xskill_resume_missing_native_log(tmp_path, monkeypatch):
     monkeypatch.setattr(XSkill, "_learn", learn)
     runner.run_stream(plan, tmp_path, None, **settings)
     episode.assert_called_once()
+    cost = json.loads((root / "cost.json").read_bytes())["total"]
+    assert cost["split_tokens"] == cost["memory_llm_tokens"] == 17
     meta = json.loads((root / "xskill/traj_000000.json").read_bytes())
     assert meta["source"] == "messages-v1" and meta["used_skills"] == ["sort"]
     md = (root / "xskill/traj_000000.md").read_text(encoding="utf8")
