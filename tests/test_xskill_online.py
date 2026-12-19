@@ -68,6 +68,22 @@ def scripted_worker():
         elif "add_task_to_skill" in tools:
             atom = re.search(r"atom_traj_\d+_\d+", prompt)[0]
             actions = []
+            if sys.argv[2] == "traj_000001":
+                actions.extend(
+                    [
+                        ("skill_read", dict(skill_name="missing")),
+                        ("skill_read", dict(skill_name=slug)),
+                    ]
+                )
+                if n == 1:
+                    feedback = msgs[-1]["content"]
+                    assert (
+                        "error: skill missing not found. Existing skills: sql-extrema." in feedback
+                    )
+                    assert "new_skill_folder" in feedback and "add_task_to_skill" in feedback
+                if n == 2:
+                    assert "description: Preserve tied SQL rows." in msgs[-1]["content"]
+                    assert "state: baby" in msgs[-1]["content"]
             if sys.argv[2] == "traj_000000":
                 actions.append(
                     (
@@ -237,6 +253,7 @@ def test_online_evolution(tmp_path, monkeypatch):
             MemoryEvent(1, "dbbench-std", "execution", [], 1, native_log=raw), usage=MemoryUsage()
         )
         assert first["skills_published"] == 1
+        assert first["cluster_missing_skill_reads"] == 1
         assert first["skill_available_targets"] == first["skill_invocations"] == 0
         skill = bank.skills_dir / "sql-extrema" / "SKILL.md"
         assert "traj_000001" in skill.read_text()

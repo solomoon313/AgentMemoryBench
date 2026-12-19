@@ -61,7 +61,13 @@ The update receipt records the accepted boundary in `split_last_line`.
 
 Since v5, AMB uses the configured memory model through the original Agno factory.
 Agno 3.3.4 can keep offering tools after refusing further executions.
-In v8 AMB allows 20 tool requests or model calls per split or cluster
+In v9, only the cluster agent's `skill_read` changes for a missing directory.
+The error lists existing non-hidden skill folders and suggests creation and
+assignment when none matches. Existing candidate folders retain upstream
+behavior. Each such miss increments `cluster_missing_skill_reads`. No skill
+is created or assigned automatically.
+
+Since v8 AMB allows 20 tool requests or model calls per split or cluster
 agent run and 64 per edit run. A main skill can receive up to 20 candidates
 per batch. Reading their metadata could consume the entire v7 budget.
 After either limit, AMB removes tools for one final completion. A tool

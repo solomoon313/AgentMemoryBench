@@ -18,7 +18,7 @@ from ..base import MemoryEvent, MemoryUsage
 from .trajectory import convert, recover_from_proxy
 
 REVISION = "4cc4bf1f6ab8a132ee4114215588621a4278280c"
-PROTOCOL = "xskill-native-online-v8"
+PROTOCOL = "xskill-native-online-v9"
 LIMITS = {"split": 20, "cluster": 20, "edit": 64}
 UPDATE_TIMEOUT = 1800
 OUTPUT_LIMIT = 4096
@@ -28,6 +28,7 @@ METRICS = tuple(
     for phase in PHASES
     for field in ("calls", "tokens", "elapsed_s", "forced_finals", "output_cap", "length_finishes")
 ) + (
+    "cluster_missing_skill_reads",
     "skills_published",
     "skill_available_targets",
     "skill_invoked_targets",

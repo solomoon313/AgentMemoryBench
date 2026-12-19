@@ -4,6 +4,8 @@ import json
 import os
 import sys
 import time
+from copy import copy
+from functools import wraps
 from hashlib import sha256
 from pathlib import Path
 
@@ -103,6 +105,32 @@ def learn(root, name, info):
         def create(**kwargs):
             if stage == "split":
                 stop_at_last_boundary(kwargs["tools"], traj / f"{name}.md", info)
+            elif stage == "cluster":
+                # Keep the native reader for existing folders, including unpublished skills.
+                reader = copy(agent_tools.skill_read)
+                original = reader.entrypoint
+
+                @wraps(original)
+                def read(skill_name):
+                    slug = agent_tools._slugify(skill_name)
+                    if (skills / slug).is_dir():
+                        return original(skill_name=skill_name)
+                    metrics["cluster_missing_skill_reads"] += 1
+                    names = sorted(
+                        p.name
+                        for p in skills.iterdir()
+                        if p.is_dir() and not p.name.startswith(".")
+                    )
+                    return (
+                        f"error: skill {slug} not found. Existing skills: {', '.join(names)}. "
+                        "If none matches, use new_skill_folder to create a new skill, then use "
+                        "add_task_to_skill to complete the assignment. Do not guess additional skill names."
+                    )
+
+                reader.entrypoint = read
+                kwargs["tools"] = [
+                    reader if t is agent_tools.skill_read else t for t in kwargs["tools"]
+                ]
             kwargs["instructions"] = [
                 description_instructions(stage, text) for text in kwargs["instructions"]
             ]
