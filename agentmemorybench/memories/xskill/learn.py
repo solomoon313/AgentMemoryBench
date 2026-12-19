@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from ... import siliconflow
+from ...services import MEMORY, thinking_off
 from .memory import TOOL_LIMIT
 
 
@@ -30,15 +31,15 @@ def learn(root, name, info):
     config = dict(
         llm=dict(
             model=os.environ["XSKILL_MODEL"],
-            base_url=siliconflow.LOCAL_URL,
+            base_url=MEMORY.get("base_url", siliconflow.LOCAL_URL),
             api_key=siliconflow.api_key("XSkill"),
             max_context=32768,
             max_tokens=4096,
             temperature=0,
-            extra_body=dict(chat_template_kwargs=dict(enable_thinking=False)),
+            extra_body=thinking_off(MEMORY.get("provider", "vllm")),
             max_retries=1,
             client_max_retries=0,
-            request_timeout=90,
+            request_timeout=MEMORY.get("timeout", 90),
         ),
         skill_opt=dict(enabled=False),
         canary=dict(enabled=False),

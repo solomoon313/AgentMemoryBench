@@ -10,9 +10,10 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from .. import siliconflow
+from ..services import JUDGE, thinking_off
 
 SRC = Path(__file__).resolve().parents[2] / ".venv/locomo-refined/src"
-MODEL = "Qwen/Qwen3-14B"
+MODEL = JUDGE.get("model", "Qwen/Qwen3-14B")
 
 
 def judge_api_key() -> str:
@@ -38,7 +39,7 @@ def online_judge(questions: Path, *, judge_slots=None, global_pause=None):
         runtime = evaluate._configure_llm_runtime(
             llm_judge=name,
             evaluator_model=MODEL,
-            evaluator_base_url=siliconflow.BASE_URL,
+            evaluator_base_url=JUDGE.get("base_url", siliconflow.BASE_URL),
             evaluator_api_key=key,
         )
         judge = _get_judge(name)
@@ -51,6 +52,10 @@ def online_judge(questions: Path, *, judge_slots=None, global_pause=None):
     create = judge._create_completion
 
     async def counted(request):
+        if JUDGE:
+            request = dict(
+                request, extra_body=thinking_off(JUDGE["provider"]), timeout=JUDGE["timeout"]
+            )
         # References for the same QA can run concurrently on this event loop.
         # Yield while waiting so an earlier response can release its slot.
         if judge_slots is not None:
@@ -142,7 +147,7 @@ def score(questions: Path, predictions: Path, output: Path) -> None:
         env={
             **os.environ,
             "EVALUATOR_MODEL": MODEL,
-            "EVALUATOR_API_BASE": siliconflow.BASE_URL,
+            "EVALUATOR_API_BASE": JUDGE.get("base_url", siliconflow.BASE_URL),
             "EVALUATOR_API_KEY": judge_api_key(),
         },
         check=True,

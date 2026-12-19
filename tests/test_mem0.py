@@ -14,63 +14,16 @@ from agentmemorybench.siliconflow import AccountPaused
 pytestmark = pytest.mark.skipif(find_spec("mem0") is None, reason="install the mem0 extra")
 
 
-def test_dated_writes_resume_and_read_metadata(tmp_path, services):
-    from scripts.compare_mem0_writes import run
-
-    turns = [[{"role": role, "content": "A short message"}] for role in ("user", "assistant")]
-    services["answer"] = {"memory": [{"text": "James likes tennis."}]}
-    first = run(tmp_path, turns[:1], "2022-03-17")
-    assert first["calls"] == 1
-    (tmp_path / "result.json").unlink()
-    services["answer"] = {"memory": [{"text": "John likes running."}]}
-    second = run(tmp_path, turns, "2022-03-17")
-    assert [f["position"] for f in second["facts"]] == [0, 1]
-    assert all(f["date"] == "2022-03-17" for f in second["facts"])
-    assert second["tokens"] == 30
-    assert run(tmp_path, turns, "2022-03-17") == second
-    prompts = [data for url, data in services["calls"] if url.endswith("/completions")]
-    assert len(prompts) == 2 and "James likes tennis" in str(prompts[-1])
-
-
-def test_date_probe_changes_only_observation_date(services):
-    from scripts.compare_mem0_inputs import trial
-
-    messages = [{"role": "user", "content": "17 March 2022\nJames: I went bowling yesterday."}]
-    control = trial(messages, None)
-    dated = trial(messages, None, "2022-03-17")
-    assert control["prompt_hash"] == dated["original_hash"]
-    assert control["observation_date"] == control["current_date"] == dated["current_date"]
-    assert dated["observation_date"] == "2022-03-17"
-    first, second = [body for _, body in services["calls"]]
-    field = "## Observation Date\n"
-    first["messages"][-1]["content"] = first["messages"][-1]["content"].replace(
-        field + control["current_date"], field + "2022-03-17"
-    )
-    assert first == second
-
-
-def test_input_probe_isolates_first_writes(services, tmp_path):
+def test_dated_session_mapping(services, tmp_path):
     from agentmemorybench.environments.locomo import PUBLIC
-    from scripts.compare_mem0_inputs import trial, variants
 
     if not PUBLIC.exists():
         pytest.skip("Run scripts/setup_judge.sh")
-    inputs = variants()
-    assert [len(messages) for messages, _ in inputs.values()] == [1, 37, 1]
-    assert inputs["A"][0] == inputs["C"][0]
-    assert {m["role"] for m in inputs["B"][0]} == {"user", "assistant"}
-    results = [trial(*inputs[k]) for k in "ABCA"]
-    assert len({row["prompt_hash"] for row in results}) == 3
-    assert results[0]["prompt_hash"] == results[-1]["prompt_hash"]
-    assert all(len(row["facts"]) == 2 for row in results)
-    assert [url for url, _ in services["calls"]] == ["/v1/chat/completions"] * 4
-    # Match the dated named-turn request.
     from contextlib import closing
 
     from agentmemorybench.environments.locomo import load_histories
     from agentmemorybench.memories.mem0.memory import session_inputs
 
-    trial(inputs["B"][0], None, "2022-03-17")
     conversations = list(
         map(json.loads, (PUBLIC / "conversations.jsonl").read_text(encoding="utf8").splitlines())
     )
@@ -90,7 +43,7 @@ def test_input_probe_isolates_first_writes(services, tmp_path):
             usage=MemoryUsage(),
         )
     prompts = [body for url, body in services["calls"] if url.endswith("/completions")]
-    assert prompts[-2] == prompts[-1]
+    assert "2022-03-17" in str(prompts[-1]["messages"])
 
 
 @pytest.fixture

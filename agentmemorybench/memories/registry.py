@@ -7,6 +7,7 @@ from hashlib import sha256
 from typing import Callable, Literal
 
 from .. import siliconflow
+from ..services import MEMORY
 from . import retrieval, runtime
 from .ace import memory as ace
 from .awm import memory as awm
@@ -150,7 +151,7 @@ METHODS = {
     ),
     "reme": Method(
         "retrieval",
-        lambda ctx: ctx.workspace(reme.ReMe, model=ctx.plan["model"]),
+        lambda ctx: ctx.workspace(reme.ReMe, model=MEMORY.get("model", ctx.plan["model"])),
         top_k=reme.TOP_K,
         role="ReMe",
         venv=".venv-reme",
@@ -175,6 +176,14 @@ def settings_for(memory, tokenizer, memory_tokens, embedding_backend):
         raise ValueError(f"Unknown memory method {memory!r}. Available: {MEMORIES}")
     method = METHODS[memory]
     settings = {memory: method.options.copy()} if method.options else {}
+    if MEMORY and method.role:
+        options = settings[memory]
+        for field in ("base_url", "profile_base_url", "model_source"):
+            options.pop(field, None)
+        for field in ("extractor", "profile_model"):
+            if field in options:
+                options[field] = MEMORY["model"]
+        options.update(model=MEMORY["model"], provider=MEMORY["provider"], enable_thinking=False)
     if not method.uses_budget:
         return settings
     if not tokenizer or memory_tokens < 1:

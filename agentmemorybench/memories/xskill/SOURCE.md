@@ -1,4 +1,4 @@
-# XSkill ingestion pilot
+# XSkill ingestion
 
 [SkillNerds/xskill 4cc4bf1](https://github.com/SkillNerds/xskill/tree/4cc4bf1f6ab8a132ee4114215588621a4278280c)
 is MIT licensed. The bundled LICENSE applies to the adapted function in
@@ -52,31 +52,3 @@ with a 600-second timeout. Failed updates roll back to the previous snapshot.
 Successful updates save the skill repositories, candidates, atoms and
 trajectories before writing the event receipt. A receipt can recover an
 update that finished before AMB saved the corresponding done checkpoint.
-
-## Matched experiment
-
-The fixture is a sanitized Claude Code 2.1.143 native session from a scripted
-local Messages gateway and a mock SQL tool. The explicit task is to find
-all tied minima. The example skill contains an unrelated export instruction
-marked VIOLET-73, which was never executed. No private user data is needed.
-
-- A removes Skill calls, receipts and linked metadata. This is an ablation
-  on the same actions, not a fresh rollout with a different generation policy.
-- B retains the upstream role mapping, including synthetic user text.
-- C appends the linked body to the matching Skill result.
-- D keeps the Skill call and receipt but omits the linked body.
-
-All variants append the same scalar environment feedback and keep the same
-catalog containing sql-extrema. Each starts with a fresh AtomTaskStore,
-candidate buffer and skill repository. The official Agno factory runs
-TaskAgent and process_atom_task (TaskClusterAgent) serially with local Qwen3.8-27B,
-temperature zero, thinking disabled, a 20-call limit per agent run and
-no Agno run retries. The standalone pilot stops before SkillEditAgent.
-Earlier pilot results used eight calls per run. The new pilot uses a separate
-output directory. Scores and skill usage are model reports, not ground truth.
-
-From the checkout, install the xskill-pilot extra in an isolated Python 3.13
-environment. Run `python -m scripts.compare_xskill --output outputs/my-pilot`.
-This sends the fixture and agent prompts to local vLLM. Press Enter at
-the hidden prompt or set XSKILL_VLLM_API_KEY. Use a fresh output
-directory for a new trial. Existing group results are skipped.

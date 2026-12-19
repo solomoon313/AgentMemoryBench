@@ -18,6 +18,7 @@ from .environments import TASKS, Controller
 from .environments.controller import DEFAULT_URL
 from .environments.locomo import PUBLIC, load_histories
 from .evaluation.locomo import MODEL, judge_api_key
+from . import services
 from .evaluation.report import report
 from .execution.retry import StreamPaused
 from .memories.budget import DEFAULT_BUDGET
@@ -264,6 +265,8 @@ def prepare_batch(args, seeds, parser):
         effort="medium",
         judge_model=MODEL,
     )
+    if services.CONFIG:
+        settings["services"] = services.protocol(any(METHODS[m].role for m in args.memory))
     if any(METHODS[m].uses_budget for m in args.memory):
         if not args.plan_only and (
             not args.tokenizer or not args.tokenizer.is_file() or args.memory_tokens < 1
@@ -351,7 +354,7 @@ def freeze_methods(root, jobs, args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("suite", choices=["smoke", "stage1", "stage2", "controlled", "ms-all"])
     parser.add_argument("--output", type=Path, default=Path("outputs/b0"))
     parser.add_argument("--model", default="Qwen/Qwen3.8-27B")
@@ -429,7 +432,7 @@ def main():
         )
         # LoCoMo-Refined shares a judge client inside each process.
         try:
-            os.environ["SILICONFLOW_API_KEY"] = judge_api_key()
+            os.environ[siliconflow.key_name("Judge")] = judge_api_key()
             for role in roles:
                 os.environ[siliconflow.key_name(role)] = siliconflow.api_key(role)
             outcomes = run_parallel(

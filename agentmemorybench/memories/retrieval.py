@@ -5,10 +5,14 @@ import os
 from functools import cached_property
 from operator import mul
 
+from ..services import EMBEDDING, RERANKER
 from .base import MemoryEvent, MemoryItem, MemoryQuery, MemoryUsage
 
-ENDPOINTS = {"local": "http://127.0.0.1:18081/v1", "siliconflow": "https://api.siliconflow.cn/v1"}
-MODEL = "BAAI/bge-m3"
+ENDPOINTS = {
+    "local": EMBEDDING.get("base_url", "http://127.0.0.1:18081/v1"),
+    "siliconflow": "https://api.siliconflow.cn/v1",
+}
+MODEL = EMBEDDING.get("model", "BAAI/bge-m3")
 
 
 def history_text(event: MemoryEvent) -> str:
@@ -104,8 +108,8 @@ class RetrievalMemory:
         ]
 
 
-RERANK_URL = "http://127.0.0.1:18082/v1/rerank"
-RERANK_MODEL = "BAAI/bge-reranker-v2-m3"
+RERANK_URL = RERANKER.get("base_url", "http://127.0.0.1:18082/v1") + "/rerank"
+RERANK_MODEL = RERANKER.get("model", "BAAI/bge-reranker-v2-m3")
 
 
 def rerank(client, query, documents, usage):

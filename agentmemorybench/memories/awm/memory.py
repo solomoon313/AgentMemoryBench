@@ -1,6 +1,6 @@
 """Online Agent Workflow Memory adapted to AgentRL tool trajectories.
 
-Qwen3-14B induces routines from sessions and full successes. BGE-M3 embeds the
+The memory model induces routines from sessions and full successes. BGE-M3 embeds the
 title and description. The top 8 matches supply full workflows.
 """
 
@@ -11,10 +11,11 @@ from dataclasses import replace
 from pathlib import Path
 
 from ... import siliconflow
+from ...services import MEMORY, thinking_off
 from ..base import MemoryEvent, MemoryUsage
 from ..retrieval import RetrievalMemory, history_text
 
-MODEL = "Qwen/Qwen3-14B"
+MODEL = MEMORY.get("model", "Qwen/Qwen3-14B")
 PROTOCOL = "online-workflows-unified-v4"
 BATCH_SIZE = 5
 UPSTREAM = Path(__file__).with_name("upstream")
@@ -80,7 +81,7 @@ def induce(client, batch, usage, slots=None):
             result = client.chat.completions.create(
                 model=MODEL,
                 temperature=0,
-                extra_body={"enable_thinking": False},
+                extra_body=thinking_off(MEMORY.get("provider")),
                 messages=[{"role": "user", "content": content}],
             )
         except APIStatusError as exc:
@@ -103,9 +104,9 @@ class AWM(RetrievalMemory):
         self.pending = []
         self.slots = slots
         self.client = OpenAI(
-            base_url=siliconflow.BASE_URL,
+            base_url=MEMORY.get("base_url", siliconflow.BASE_URL),
             api_key=siliconflow.api_key("AWM"),
-            timeout=110,
+            timeout=MEMORY.get("timeout", 110),
             max_retries=0,
         )
 

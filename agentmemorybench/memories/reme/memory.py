@@ -1,6 +1,6 @@
 """B8. ReMe Auto Memory + session-boundary Auto Dream + hybrid Search.
 
-Local task model for every LLM call, local BGE-M3 for vectors.
+Configured memory model for every LLM call, local BGE-M3 for vectors.
 """
 
 import asyncio
@@ -15,13 +15,14 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from ... import siliconflow
+from ...services import MEMORY, thinking_off
 from ..base import MemoryItem, MemoryUsage, _add
 from ..metering import meter_async
 from ..retrieval import ENDPOINTS, history_text
 from ..retrieval import MODEL as EMBEDDING
 from ..timeline import timeline
 
-MODEL = siliconflow.DEFAULT_AGENT_MODEL
+MODEL = MEMORY.get("model", siliconflow.DEFAULT_AGENT_MODEL)
 PROTOCOL = "reme-0f2f673-session-dream-v5"
 TOP_K = 5
 PHASE_FIELDS = (
@@ -85,7 +86,7 @@ def provider_parameters(kw, llm):
             messages.append({**msg, "content": content} if content is not None else msg)
         kw["messages"] = messages
         kw.pop("reasoning_effort", None)
-        kw["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+        kw["extra_body"] = thinking_off(MEMORY.get("provider", "vllm"))
         kw["max_tokens"] = kw.pop("max_completion_tokens", 4096)
     else:
         kw["encoding_format"] = "float"
@@ -146,7 +147,7 @@ class ReMe:
                 as_llm=dict(
                     default=dict(
                         model=self.model,
-                        credential=dict(api_key=self.key, base_url=siliconflow.LOCAL_URL),
+                        credential=dict(api_key=self.key, base_url=MEMORY.get("base_url", siliconflow.LOCAL_URL)),
                         stream=False,
                         max_retries=0,
                         parameters=dict(max_tokens=4096, temperature=0, thinking_enable=False),
@@ -180,7 +181,7 @@ class ReMe:
             component.initialize_model()
             client = component.model.client
             client.max_retries = 0
-            client.timeout = 110
+            client.timeout = MEMORY.get("timeout", 110) if kind == "as_llm" else 110
             llm = kind == "as_llm"
             resource = client.chat.completions if llm else client.embeddings
             meter_async(

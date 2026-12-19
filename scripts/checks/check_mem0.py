@@ -1,4 +1,4 @@
-"""One paid extraction, local embedding and rerank, then a clean storage reopen."""
+"""One extraction, local embedding and rerank, then a clean storage reopen."""
 
 import os
 from contextlib import closing
@@ -11,7 +11,7 @@ from agentmemorybench.memories.mem0.memory import Mem0, session_inputs
 
 
 def main():
-    os.environ[siliconflow.MEM0_KEY] = siliconflow.api_key("Mem0")
+    os.environ[siliconflow.key_name("Mem0")] = siliconflow.api_key("Mem0")
     sessions = session_inputs(
         dict(
             speaker_a="James",

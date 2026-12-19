@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from ... import siliconflow
+from ...services import MEMORY
 from ..base import MemoryEvent, MemoryUsage
 from .trajectory import convert, recover_from_proxy
 
@@ -23,7 +24,7 @@ TOOL_LIMIT = 20
 class XSkill:
     def __init__(self, ctx):
         self.slots = ctx.slots
-        self.model = ctx.plan["model"]
+        self.model = MEMORY.get("model", ctx.plan["model"])
         self.key = siliconflow.api_key("XSkill")
         self.store = ctx.run / "xskill"
         self.store.mkdir(exist_ok=True)
@@ -133,9 +134,11 @@ class XSkill:
             USERPROFILE=str(home),
             AGNO_TELEMETRY="false",
             PYTHONUTF8="1",
-            XSKILL_VLLM_API_KEY=self.key,
+            **{siliconflow.key_name("XSkill"): self.key},
             XSKILL_MODEL=self.model,
         )
+        if MEMORY:
+            env["AMB_SERVICES_JSON"] = json.dumps({"memory": MEMORY})
         with self.slots if self.slots is not None else nullcontext():
             result = subprocess.run(
                 [

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Standalone DSW service. Reuse the existing Python stack without changing its packages.
+# Standalone service. Reuse the existing Python stack without changing its packages.
 set -euo pipefail
-runtime=/opt/llm-serving
-prefix=$runtime/qwen38-cu129
-weights=/mnt/data/models/bge-m3
+runtime=${AMB_SERVING_ROOT:-/opt/llm-serving}
+prefix=${AMB_SERVING_PREFIX:-$runtime/qwen38-cu129}
+weights=${AMB_MODEL_CACHE:-/mnt/data/models}/bge-m3
 local_model=$runtime/models/bge-m3
 base=https://www.modelscope.cn/models/BAAI/bge-m3/resolve/master
 unset VIRTUAL_ENV PYTHONPATH PYTHONHOME
@@ -12,7 +12,7 @@ export LD_LIBRARY_PATH="$runtime/nvidia/usr/local/cuda-12.9/compat:$prefix/lib${
 
 case "${1:-}" in
 serve)
-    [[ -x "$prefix/bin/python" ]] || { echo "Restore the qwen38 Python environment first"; exit 1; }
+    [[ -x "$prefix/bin/python" ]] || { echo "Set AMB_SERVING_PREFIX to a Python environment with the serving dependencies"; exit 1; }
     mkdir -p "$weights" "$local_model"
     while read -r sha name; do
         file="$local_model/$name"

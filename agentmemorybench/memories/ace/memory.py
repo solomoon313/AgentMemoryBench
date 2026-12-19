@@ -5,11 +5,12 @@ import time
 from contextlib import nullcontext
 
 from ... import siliconflow
+from ...services import MEMORY, thinking_off
 from ..base import MemoryEvent, MemoryItem, MemoryQuery, MemoryUsage
 from ..retrieval import history_text
 from . import REVISION
 
-MODEL = "Qwen/Qwen3-14B"
+MODEL = MEMORY.get("model", "Qwen/Qwen3-14B")
 PROTOCOL = "ace-online-no-gt-v3"
 
 
@@ -22,7 +23,7 @@ class ACE:
         from openai import OpenAI
 
         if amb_ace.REVISION != REVISION:
-            raise ValueError("Run bash scripts/run_ace.sh setup to install the pinned ACE revision")
+            raise ValueError("Run bash scripts/setup.sh ace to install the pinned ACE revision")
         self.utils = playbook_utils
         self.folder = ctx.run / "playbook"
         self.folder.mkdir(exist_ok=True)
@@ -37,11 +38,20 @@ class ACE:
                 text=Upstream._initialize_empty_playbook(self), next_id=1, positions=[]
             )
         self.client = OpenAI(
-            base_url=siliconflow.BASE_URL,
+            base_url=MEMORY.get("base_url", siliconflow.BASE_URL),
             api_key=siliconflow.api_key("ACE"),
-            timeout=110,
+            timeout=MEMORY.get("timeout", 110),
             max_retries=0,
         )
+        if MEMORY:
+            # The pinned ACE adapter supplies SiliconFlow's thinking flag.
+            create = self.client.chat.completions.create
+
+            def configured(**kwargs):
+                kwargs["extra_body"] = thinking_off(MEMORY["provider"])
+                return create(**kwargs)
+
+            self.client.chat.completions.create = configured
         self.reflector = Reflector(self.client, "siliconflow", MODEL)
         self.curator = Curator(self.client, "siliconflow", MODEL)
 

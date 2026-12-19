@@ -15,6 +15,7 @@ from urllib.request import urlopen
 
 from .evaluation.efficiency import memory_metrics, reported_coverage, token_coverage
 from .memories.registry import METHODS
+from .services import JUDGE, MEMORY
 from .memories.reme.memory import PHASE_FIELDS
 
 INTERVAL = 30
@@ -333,7 +334,12 @@ class Monitor:
                 + (f" · memory LLM slots {args.memory_jobs}" if any(m.role for m in specs) else "")
                 + f" · retries {args.retries}",
                 "",
-                "Judge Qwen/Qwen3-14B"
+                f"Judge {JUDGE.get('model', 'Qwen/Qwen3-14B')}"
+                + (
+                    f" | Memory LLM {MEMORY['model']}"
+                    if MEMORY and any(m.role for m in specs)
+                    else ""
+                )
                 + (
                     f" · BGE-M3 ({args.embedding_backend})"
                     if any(m.access == "retrieval" for m in specs)
@@ -407,13 +413,19 @@ class Monitor:
                     "",
                     "~~~bash",
                     "cd " + shlex.quote(str(Path(__file__).resolve().parents[1])),
-                    "source "
-                    + next((m.venv for m in specs if m.venv != ".venv"), ".venv")
-                    + "/bin/activate",
-                    *(line for spec in specs for line in spec.resume_env),
-                    'export PATH="$PWD/.venv/node_modules/.bin:$PATH"',
-                    "export ANTHROPIC_BASE_URL=http://127.0.0.1:18080 ANTHROPIC_API_KEY=local",
-                    "python -u -m agentmemorybench.batch " + shlex.join(sys.argv[1:]),
+                    *(
+                        [os.environ["AMB_RESUME_COMMAND"]]
+                        if "AMB_RESUME_COMMAND" in os.environ
+                        else [
+                            "source "
+                            + next((m.venv for m in specs if m.venv != ".venv"), ".venv")
+                            + "/bin/activate",
+                            *(line for spec in specs for line in spec.resume_env),
+                            'export PATH="$PWD/.venv/node_modules/.bin:$PATH"',
+                            "export ANTHROPIC_BASE_URL=http://127.0.0.1:18080 ANTHROPIC_API_KEY=local",
+                            "python -u -m agentmemorybench.batch " + shlex.join(sys.argv[1:]),
+                        ]
+                    ),
                     "~~~",
                 ]
             )

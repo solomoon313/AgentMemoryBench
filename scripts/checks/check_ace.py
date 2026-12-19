@@ -1,4 +1,4 @@
-"""Live B7 check: three synthetic events, normally six paid Qwen3-14B requests."""
+"""Live B7 check: three synthetic events, normally six memory LLM requests."""
 
 import os
 from contextlib import closing

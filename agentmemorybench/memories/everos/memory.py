@@ -14,14 +14,15 @@ from threading import BoundedSemaphore
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from ... import siliconflow
+from ...services import MEMORY, thinking_off
 from .. import retrieval
 from ..base import MemoryEvent, MemoryItem, MemoryQuery, MemoryUsage
 from ..metering import meter_async
 from ..timeline import timeline
 
 TOP_K = 10
-PROTOCOL = "personal-named-union-local-profile-v2"
-PROFILE_MODEL = "Qwen/Qwen3.8-27B"
+PROTOCOL = "personal-named-union-v3" if MEMORY else "personal-named-union-local-profile-v2"
+PROFILE_MODEL = MEMORY.get("model", "Qwen/Qwen3.8-27B")
 SCOPE = dict(app_id="amb", project_id="stream")
 
 
@@ -30,6 +31,19 @@ def configure_llms(settings, key):
 
     settings.llm.api_key = SecretStr(key)
     profile = settings.llm.profile
+    if MEMORY:
+        from ...services import EMBEDDING
+
+        settings.embedding.base_url = EMBEDDING["base_url"]
+        settings.embedding.model = EMBEDDING["model"]
+        for target in (settings.llm, profile):
+            target.model = MEMORY["model"]
+            target.base_url = MEMORY["base_url"]
+            target.api_key = SecretStr(key)
+            target.extra = {"extra_body": thinking_off(MEMORY["provider"])}
+        settings.llm.timeout_seconds = settings.llm.language.timeout_seconds = MEMORY["timeout"]
+        profile.timeout_seconds = max(240, MEMORY["timeout"])
+        return
     profile.model = PROFILE_MODEL
     profile.base_url = siliconflow.LOCAL_URL
     profile.api_key = SecretStr(os.getenv("EVEROS_PROFILE_VLLM_API_KEY", "").strip() or "local")

@@ -1,4 +1,4 @@
-"""B3: Mem0 OSS 2.2.1, SiliconFlow Qwen3-14B, local BGE-M3 and BGE reranker.
+"""B3: Mem0 OSS 2.2.1, configured extraction model, local BGE-M3 and BGE reranker.
 
 One observer per isolated stream. Keep Mem0's extraction prompt and dense
 Qdrant Local search. No optional fastembed, spaCy or procedural agent memory.
@@ -15,10 +15,11 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from ... import siliconflow
+from ...services import MEMORY, thinking_off
 from .. import retrieval
 from ..base import MemoryEvent, MemoryItem, MemoryQuery, MemoryUsage
 
-MODEL = "Qwen/Qwen3-14B"
+MODEL = MEMORY.get("model", "Qwen/Qwen3-14B")
 TOP_K = 30
 
 
@@ -62,10 +63,10 @@ class Mem0:
         self.session_date = None
         self.slots = slots
         self.client = OpenAI(
-            base_url=siliconflow.BASE_URL,
+            base_url=MEMORY.get("base_url", siliconflow.BASE_URL),
             api_key=siliconflow.api_key("Mem0"),
             max_retries=0,
-            timeout=90,
+            timeout=MEMORY.get("timeout", 90),
         )
         self.bge = retrieval.RetrievalMemory(None)
         self.tokenizer = None
@@ -75,7 +76,7 @@ class Mem0:
             self.tokenizer = Tokenizer.from_file(path)
             self.tokenizer.no_truncation()
             self.tokenizer.no_padding()
-        self.reranker = httpx.Client(timeout=90, trust_env=False)
+        self.reranker = httpx.Client(timeout=MEMORY.get("timeout", 90), trust_env=False)
         self.tmp = TemporaryDirectory()
         self.path = Path(self.tmp.name) / "store"
         self._restore(completed)
@@ -138,7 +139,7 @@ class Mem0:
                 model=MODEL,
                 temperature=0,
                 response_format=response_format,
-                extra_body={"enable_thinking": False},
+                extra_body=thinking_off(MEMORY.get("provider")),
             )
         u = result.usage
         self.usage.add_llm(u.prompt_tokens if u else None, u.completion_tokens if u else None)

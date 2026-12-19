@@ -4,6 +4,38 @@ AgentMemoryBench studies how agents retain and use facts about a user and experi
 
 This branch starts a new implementation. It reuses the Docker environments from the [previous code release](https://github.com/solomoon313/AgentMemoryBench/tree/9dfda8dede15bf16518524e4614ed89344795413). The new runner is under development.
 
+## Configured runs
+
+Use Python 3.11 for the base environment. Run from the checkout root.
+
+```bash
+bash scripts/setup.sh base
+bash scripts/setup.sh mem0
+bash scripts/run.sh check --memory mem0
+bash scripts/run.sh smoke --config configs/qwen38-27b.toml --memory mem0 --jobs 1
+bash scripts/run.sh stage1 --memory mem0 --jobs 2 --judge-jobs 2 --memory-jobs 2
+```
+
+- [Backbone](configs/qwen38-27b.toml) selects the Anthropic-compatible agent, tokenizer and output root. Set `AMB_OUTPUT_ROOT` to reuse an existing experiment tree.
+- [Services](configs/services.toml) selects OpenAI-compatible memory and judge servers plus local embedding and reranking. Use `--services configs/local.toml` for a private copy. Override URLs with `AMB_MEMORY_URL`, `AMB_JUDGE_URL`, `AMB_EMBEDDING_URL` and `AMB_RERANKER_URL`. LLM URLs include `/v1`.
+- Set `AMB_MEMORY_API_KEY` and `AMB_JUDGE_API_KEY` separately. vLLM defaults to a local placeholder. To use SiliconFlow set the corresponding provider to `siliconflow`, URL to `https://api.siliconflow.cn/v1` and select a supported model. Unset any conflicting URL override. Missing cloud credentials prompt at startup. Never put keys in TOML.
+- Choose one method per launch. For B3-B8, Stage 1 and 2 reuse `<root>/b012/<suite>` or explicit `--plans-from`. Use a new output directory for changed model settings. Repeat the command to resume. Limits apply per batch. Checks and runs can incur API charges.
+- Use `scripts/run.sh` for configured runs. Direct Python entry points retain the historical defaults. Stored B012 results remain in their existing directories.
+
+### Audit historical judge labels
+
+Set `AMB_JUDGE_URL` and `AMB_JUDGE_API_KEY` for the vLLM judge. Use a new output directory.
+
+```bash
+.venv/bin/python -m scripts.audit_judge /path/to/b012 --output outputs/judge-audit
+```
+
+The default seed is 42. Each stage contributes 100 sampled (stream, QA ID) pairs
+shared across the three methods. The audit saves paired labels in `labels.jsonl`
+and per-group metrics in `summary.json`. The LLM subset includes only predictions
+that triggered a new judge request. This checks label agreement on fixed answers.
+It cannot reconstruct how changed feedback would have affected later predictions.
+
 ## Evaluation design
 
 - **Mixed Stream** interleaves dialogue and interactive tasks that share a memory state.
@@ -29,57 +61,6 @@ The command uses fixed actions without an LLM. Each probe runs sample 0 from the
 | `webshop` | A search produces an observation with available actions, then the client cancels. |
 | `kg` | A reference query path and a text answer earn 1. Requires a loaded Freebase database. |
 | `all` | All five checks run sequentially and stop at the first failure. |
-
-### Running on DSW
-
-Keep the Git checkout in `/mnt/workspace/AgentMemoryBench` and mount persistent storage at `/mnt/data`. This setup assumes Docker is enabled and the environment archives have already been prepared.
-
-| Directory | Contents |
-| --- | --- |
-| `/mnt/workspace/AgentMemoryBench/` | Disposable checkout of the `rewrite` branch. Commit code changes on the development machine before deploying. |
-| `/mnt/data/AgentMemoryBench/` | Deployed Compose file and scripts, image archives in `images/`, datasets in `data/`, Freebase in `assets/freebase/` and run traces in `outputs/`. |
-
-If the workspace was cleared, restore the checkout with `git clone --branch rewrite --depth 1 https://github.com/solomoon313/AgentMemoryBench.git /mnt/workspace/AgentMemoryBench`. For an existing checkout, update it and run a probe with persistent output.
-
-```bash
-cd /mnt/workspace/AgentMemoryBench
-git pull --ff-only
-bash /mnt/data/AgentMemoryBench/start.sh
-python3 -m agentmemorybench.environments.smoke db --output /mnt/data/AgentMemoryBench/outputs/smoke
-```
-
-The launcher skips KG when the Freebase archive is unavailable. Workers may take time to register after the containers start. Check `bash /mnt/data/AgentMemoryBench/status.sh` for the controller's worker list.
-
-### Restore the DSW client after a restart
-
-For the two-H20 environment with existing OSS assets, use
-`bash scripts/restore_dsw.sh` or the copy packaged on persistent storage.
-It requires the OSS prefix mounted at `/mnt/data`, the saved deployment
-under `AgentMemoryBench/` and the independent `llm-serving/qwen38.sh`.
-Run once per restart. The script starts local Qwen and BGE services in
-the background, restores the Docker workers, and checks the client.
-Logs are under `/mnt/workspace/amb-restore`. It never launches scored
-experiments. A bundle and `locomo-refined.tar.gz` alongside the script
-can restore the checkout and evaluator without GitHub. Python, npm and
-inference dependencies may still need network access.
-
-Once, from the checkout root, save the installer alongside your deployment scripts on the mounted storage.
-
-```bash
-cp -n scripts/setup_dsw.sh /mnt/data/AgentMemoryBench/setup_dsw.sh
-```
-
-After a restart, use the following commands with Git, Python 3.10+ with venv, Node.js and npm available.
-
-```bash
-bash /mnt/data/AgentMemoryBench/setup_dsw.sh &&
-cd /mnt/workspace/AgentMemoryBench &&
-source .venv/bin/activate
-```
-
-The installer clones `rewrite` if the checkout is missing. Existing checkouts stay at their current commit. It installs the Python dependencies and Claude Code 2.1.143 inside `.venv`. For subsequent shells just activate the environment. Installing requires network access. Start Docker workers separately with `bash /mnt/data/AgentMemoryBench/start.sh`.
-
-If GitHub is unreachable from DSW, create a full bundle in a development checkout with `git bundle create AgentMemoryBench-rewrite.bundle refs/heads/rewrite`. Save it alongside the installer on persistent storage. The installer uses that snapshot for new checkouts and keeps GitHub as `origin` for future updates. For an existing checkout on `rewrite`, run `git pull --ff-only /mnt/data/AgentMemoryBench/AgentMemoryBench-rewrite.bundle rewrite`. The bundle covers Git history only. Python and npm packages still need a package registry or cache.
 
 ## Run one episode through Claude Code
 
@@ -156,7 +137,7 @@ bash scripts/check_stream.sh --judge
 
 This runs the first two LoCoMo-6 QA and DB pairs for seed 1 with `--memory none`.
 The agent has no access to past dialogue, so this check can produce low QA scores.
-It stores the plan and run under `/mnt/data/AgentMemoryBench/outputs/check-stream`.
+It stores the plan and run under `outputs/check-stream`.
 With `--judge`, the runner reads `SILICONFLOW_API_KEY` once before the first
 event or prompts for it without echo. It grades each QA immediately after the
 agent answers and waits for the score before running the next event. Omit
@@ -168,9 +149,9 @@ The smoke run checks the integration and does not enter the paper results.
 Start with a small parallel check. The other two commands only freeze schedules.
 
 ```bash
-bash scripts/run_b0.sh smoke --jobs 2
-bash scripts/run_b0.sh stage1 --plan-only
-bash scripts/run_b0.sh stage2 --plan-only
+bash scripts/run.sh smoke --memory none --jobs 2
+bash scripts/run.sh stage1 --memory none --plan-only
+bash scripts/run.sh stage2 --memory none --plan-only
 ```
 
 | Suite | Histories and tasks | Default seeds | Streams | QA + execution targets |
@@ -184,10 +165,10 @@ for each history. Earlier `controlled` and `ms-all` suites remain available
 for reproducing previous runs, with their original sampling rules.
 
 Remove `--plan-only` to run a frozen suite with Qwen3.8-27B at medium effort.
-The parent process reads `SILICONFLOW_API_KEY` or prompts once for the batch.
-Each QA is graded immediately and may incur SiliconFlow charges. Up to
+Each QA is graded immediately. Cloud judging can incur charges. Up to
+
 `--jobs` streams (default 2) run in separate processes. Each follows its own
-event order. To test a subset, use e.g. `--seeds 1 --output /mnt/data/AgentMemoryBench/outputs/pilot`.
+event order. To test a subset, use e.g. `--seeds 1 --output /mnt/data/AgentMemoryBench/outputs/subset`.
 
 Use `--jobs 6 --judge-jobs 2` to run six streams with at most two simultaneous
 online judge requests across this batch. Each reference answer uses a slot
@@ -195,7 +176,7 @@ only during the request. Local exact matches, agent calls and embeddings
 consume no judge slots. The default is two. Both limits can change on resume.
 Separate launchers have independent limits. This setting does not cap RPM or TPM.
 
-The default root is `/mnt/data/AgentMemoryBench/outputs/b0-qwen38/<suite>/`.
+The default root for B0 is `outputs/qwen38-27b/online/fixed/baselines/none/<suite>/`.
 Keep `batch.json`, `plans/`, `methods.json` and `protocol.json` together. The first launch
 with scheduled work records the access mode and method settings, including
 the retrieval tokenizer SHA-256, in `methods.json`. Planning alone does not
@@ -203,7 +184,7 @@ require a tokenizer. For a batch created before this file existed, the
 launcher checks the method settings in existing stream manifests, including
 completed streams, before creating the file. If they differ, restore the
 original configuration or use a new output root. Rerun the same command to continue.
-If the agent tokenizer moves, pass its new path with `--tokenizer`. Runs
+If the agent tokenizer moves, update the tokenizer path in the backbone config. Runs
 with a frozen tokenizer SHA-256 accept identical content at a new location
 and keep the original manifest intact. Older runs without a hash retain
 the path check.
@@ -256,7 +237,7 @@ the event normally. When any stage exhausts its retries, the whole batch
 pauses. Invalid settings, missing files and invalid checkpoints stop the
 batch without retrying. Only completed runs advance the overall counter.
 
-An authentication or balance error from the shared SiliconFlow judge pauses
+An authentication or balance error from the shared judge pauses
 the entire batch immediately, without spending the five retries. The scheduler
 stops launching streams and interrupts retry waits. Active streams can finish
 their current episode or memory write. QA predictions are saved before grading.
@@ -264,16 +245,16 @@ Already-issued requests can still finish. The launcher reports the first
 failure, stream, stage and saved progress, then exits nonzero after workers
 stop. A generic 400 or 403, rate limit or network failure uses the normal
 per-stage retry budget. If judge credentials need replacing, run
-`unset SILICONFLOW_API_KEY` and repeat the same command with the same output
-directory. Enter the authorized key at the hidden prompt. The pause only
+`unset AMB_JUDGE_API_KEY` and repeat the command with the same output directory. The pause only
+
 applies to this invocation.
 
 Repeat the command to continue all unfinished streams. To resume just one,
 append the printed `--resume` option to the original command. For example,
 
 ```bash
-bash scripts/run_retrieval.sh smoke --resume streamicl/db/seed-1/locomo-6
-bash scripts/run_b0.sh smoke --resume db/seed-1/locomo-6
+bash scripts/run.sh smoke --memory streamicl --resume streamicl/db/seed-1/locomo-6
+bash scripts/run.sh smoke --memory none --resume db/seed-1/locomo-6
 ```
 
 Keep the stream's `checkpoints/` directory. Completed events (including zero
@@ -337,64 +318,6 @@ Resumed totals cover completed events and any reused answer, excluding
 downtime and discarded attempts. For one standalone B0 stream, pass
 `--resume-dir PATH` to `agentmemorybench.runner` to enable the same checkpoints.
 
-### OS command input on DSW (1.2 to 1.3)
-
-Pause the batch and run `bash scripts/upgrade_os.sh --stdin-eof` with the
-1.2 worker and its saved task order. The OS tool accepts a complete script
-with no channel for interactive replies. Version 1.3 gives each script EOF
-on standard input, so commands such as `rm` on a write-protected file can
-return a permission error without waiting for keyboard input. Explicit
-pipes and redirections still work. Programs reading /dev/tty directly may
-still time out. Record the worker version when comparing results.
-
-The upgrade checks the frozen order and probes #25, #54 and #55 without
-model calls. Run `bash scripts/upgrade_os.sh --stdin-eof rollback` to revert.
-
-### OS user switching on DSW (1.1 to 1.2)
-
-With the batch stopped and OS 1.1 installed, run `bash scripts/upgrade_os.sh --login`.
-The N4 task (index 25 on the original DSW instance) ends its startup script
-with `su - jack`. A login shell stays open, so the parent shell never emits
-the completion marker. Version 1.2 runs the preparation separately, then
-opens the persistent TTY as Jack. Task files and grading stay unchanged.
-The upgrade pins the worker's file list using the previous group 4 row
-sequence in `/mnt/data/AgentMemoryBench/recovery/os-order.txt` when available.
-It checks every file and row against the reconstructed mapping, tests the user, directory,
-file permissions and shell, then verifies sample 55. The previous deployment
-files live in `before-os-1.2/`. Use `--login rollback` to revert to 1.1 or
-`--login --reuse` to retry the switch after the 1.2 archive has been saved.
-If the DSW recovery bundle is installed, the successful upgrade backs it
-up and refreshes it from the local rewrite branch. Run
-`bash /mnt/data/AgentMemoryBench/recovery/restore_dsw.sh --check` to check
-the restored environment without relaunching services.
-
-### OS sample 55 on DSW (1.0 to 1.1)
-
-For new runs, stop the batch and run `bash scripts/upgrade_os.sh` from the
-checkout. This builds `agentmemorybench/os:1.1` from local 1.0, fixes sample
-55 and frames persistent Bash output with per-command markers. It keeps
-1.0, saves a separate OS archive on OSS, updates the deployment scripts and
-recreates only the OS worker. The verification opens sample 55 without
-calling a model. Use `bash scripts/upgrade_os.sh rollback` to restore the
-previous configuration. Reapply the standalone sample fix after rollback.
-If verification failed after saving the archive, use `bash scripts/upgrade_os.sh --reuse`.
-The check waits for the new worker HTTP endpoint and a refreshed controller
-heartbeat before starting sample 55. Failure logs are in `before-os-1.1/`.
-Keep 1.0 and 1.1 results separate. The Bash wrapper preserves directories
-and variables but changes the value of `$?` seen across commands.
-
-#### Legacy OS 1.0 only
-
-On the original DSW image, sudo is absent and the package lists are empty.
-The unconditional removal command in sample 55 exits with code 100 before
-the worker emits a prompt. With the batch stopped and no active sessions,
-run `python -m scripts.fix_os55` from the checkout. This backs up the task
-file inside the OS worker, changes only that sample's setup to require an
-absent sudo executable, and restarts only the OS worker. The task description
-and evaluator are unchanged. The probe opens and cancels sample 55 without
-asking the model for an answer. Repeat after recreating the worker from
-the original image. Use the same fix for every baseline and seed.
-
 ### Compare StreamICL and Chunk-level RAG
 
 With the Qwen service running, start one local [BGE-M3](https://huggingface.co/BAAI/bge-m3)
@@ -404,33 +327,26 @@ downloads the model files from ModelScope, checks their SHA-256 hashes and
 caches them in `/mnt/data/models/bge-m3`. Later launches reuse the cache.
 
 ```bash
-cp scripts/{bge_m3.sh,serve_bge.py} /mnt/data/llm-serving/
-bash /mnt/data/llm-serving/bge_m3.sh serve cuda:0
+bash scripts/bge_m3.sh serve cuda:0
 ```
 
 Keep that terminal open. Use `cuda:1` or `cpu` to change the device. In a
 second terminal, check the service and launch the benchmark from the checkout.
-Fresh installs via `scripts/setup_dsw.sh` already include the client dependencies.
+Fresh installs via `scripts/setup_base.sh` already include the client dependencies.
 
 ```bash
-bash /mnt/data/llm-serving/bge_m3.sh check
+bash scripts/bge_m3.sh check
 source .venv/bin/activate
 python -m pip install -e '.[retrieval]' -i https://mirrors.aliyun.com/pypi/simple/
-bash scripts/run_retrieval.sh smoke --jobs 2
+bash scripts/run.sh smoke --memory streamicl --jobs 2
+bash scripts/run.sh smoke --memory chunk-rag --jobs 2 --plans-from outputs/qwen38-27b/online/fixed/baselines/streamicl/smoke
 ```
 
 The default endpoint is `http://127.0.0.1:18081/v1/embeddings`. It returns
 normalized CLS vectors and counts unpadded BGE tokens. Each input must fit
-8192 BGE tokens. The Qwen3-14B judge still uses `SILICONFLOW_API_KEY`.
-Opting into `--embedding-backend siliconflow` with a fresh `--output` also
-sends retrieval queries and history to SiliconFlow, including dialogue and
-potentially tool inputs and outputs. Use only approved data.
-Use `--plan-only` for scheduling without embedding, agent or judge requests.
+8192 BGE tokens. Set `--plans-from` to reuse the same questions, order and execution IDs.
+Use `--plan-only` to freeze the schedule before starting a run.
 
-The first launch copies the matching B0 plans from
-`/mnt/data/AgentMemoryBench/outputs/b0-qwen38/<suite>/` when available.
-Otherwise it draws one shared set from the live worker IDs. Both methods use
-the same questions, order and execution IDs, with independent memory per run.
 The smoke suite runs each method on DB and OS, with two QA and two execution
 targets per stream. Use `stage1` or `stage2` in place of `smoke` for the full suites.
 
@@ -453,7 +369,7 @@ keeps the highest-ranked prefix of whole items that fits `--memory-tokens`
 item only when the first result alone exceeds the cap. The comparison varies
 the embedding key, retrieval unit, write policy and number of matches.
 
-Look in `/mnt/data/AgentMemoryBench/outputs/retrieval-qwen38-16k/<suite>/`.
+Look inside the method and suite directory.
 `summary.csv` includes retrieved and injected lengths, embedding tokens,
 index writes and the fraction of searches where the cap removed content.
 In `runs/<method>/<domain>/seed-N/locomo-N/events.jsonl`, each retrieval
@@ -463,49 +379,15 @@ Each completed event checkpoints its new entries and vectors. Repeating the
 command restores them without re-embedding old events. If an update fails
 after scoring, the saved outcome is reused for that update.
 
-To run a single method, pass `--memory streamicl` or `--memory chunk-rag`
-and a fresh `--output` to the launcher. For the standalone runner, use
-the same method names and supply `--tokenizer /path/to/tokenizer.json`.
-
 ### B3 personal memory with Mem0 OSS
 
-Use the existing DSW Claude CLI, LoCoMo-Refined checkout, Qwen agent and
-Transformers BGE-M3 service. Setup installs Mem0 in a separate Python
-environment. It copies the standalone reranker launcher and server to OSS.
-Check available GPU memory before starting the extra process. The server
-accepts `cpu` instead of `cuda:1` if the GPUs are busy.
+Start BGE-M3 and the reranker. The check uses a synthetic dialogue and reopens the saved store.
 
 ```bash
-cd /mnt/workspace/AgentMemoryBench
-bash scripts/run_mem0.sh setup
-nvidia-smi --query-gpu=index,memory.free,utilization.gpu --format=csv
-bash /mnt/data/llm-serving/bge_reranker.sh serve cuda:1
-```
-
-In a second terminal, run the local reranker check. The following Mem0
-check sends one synthetic dialogue to SiliconFlow for extraction, reopens
-the database and searches it. Smoke sends real benchmark events to the
-same provider. The standalone check only requests the Mem0 key.
-For batches, enter the Judge key first and the Mem0 key second at the
-hidden prompts. The corresponding environment variables are
-`SILICONFLOW_API_KEY` and `MEM0_SILICONFLOW_API_KEY`. Each configured
-variable skips its own prompt. Mem0 never falls back to the Judge key.
-On resume only pending Mem0 streams require the second key.
-
-```bash
-cd /mnt/workspace/AgentMemoryBench
-bash /mnt/data/llm-serving/bge_reranker.sh check
-bash scripts/run_mem0.sh check
-bash scripts/run_mem0.sh smoke --jobs 1 --judge-jobs 1 --memory-jobs 1
-```
-
-The formal batches copy the existing B012 plans for each suite on first
-launch. Freeze B012 for the corresponding suite first. B3 writes under
-`/mnt/data/AgentMemoryBench/outputs/qwen38-27b/online/fixed/b3-dated`.
-
-```bash
-bash scripts/run_mem0.sh stage1 --jobs 6 --judge-jobs 3 --memory-jobs 2
-bash scripts/run_mem0.sh stage2 --jobs 6 --judge-jobs 3 --memory-jobs 2
+bash scripts/setup.sh mem0
+bash scripts/bge_reranker.sh serve cuda:1  # separate terminal
+bash scripts/run.sh check --memory mem0
+bash scripts/run.sh smoke --memory mem0 --jobs 1
 ```
 
 - Each stream has its own Qdrant Local and SQLite history. The observer
@@ -517,7 +399,7 @@ bash scripts/run_mem0.sh stage2 --jobs 6 --judge-jobs 3 --memory-jobs 2
   it as session metadata and includes it in the ranked text before token
   budgeting. Existing flat-session checkpoints are incompatible.
   Mem0 decides whether to extract facts. A valid empty list records no writes.
-- Mem0 2.2.1 uses its native additive extraction prompt with Qwen/Qwen3-14B
+- Mem0 2.2.1 uses its native additive extraction prompt with the memory model
   at temperature 0 and thinking disabled. The base install omits optional
   spaCy and fastembed features. It uses 1024-dimensional BGE-M3 vectors.
   Long lookup inputs keep up to 8190 BGE content tokens in the DSW launcher.
@@ -537,25 +419,6 @@ bash scripts/run_mem0.sh stage2 --jobs 6 --judge-jobs 3 --memory-jobs 2
   and grade are reused. Cost files cover recorded events, not provider billing
   for requests discarded at a restart.
 
-### Compare Mem0 session formats on LoCoMo-6
-
-Run `python -m scripts.compare_mem0_writes` with the Mem0 environment,
-LoCoMo-Refined data and the local BGE-M3 service on port 18081. This
-experiment sends the first public session to SiliconFlow for 195 successful
-Qwen3-14B extractions. It does not use the agent, judge or reranker.
-
-All variants set Observation Date from the session and store that same
-date as metadata. D writes a single observer message. E sends the 37 named
-turns in one request. F writes one turn per request in order. E and F use
-James as user and John as assistant. Each method starts with an empty store
-on each of five repeats. This probe leaves the main B3 protocol unchanged.
-
-Rerun the same command to resume from `outputs/mem0-def`. Each step records
-the extraction, prompt hash, time and usage. Each completed store has a
-`result.json` with the verified facts, source positions and dates. Use a
-fresh `--output` when changing inputs. Compare costs per session since F
-makes 37 calls. Successful request time excludes rate-limit waits.
-
 ### B4 personal memory with EverOS OSS
 
 Use the existing Claude CLI, LoCoMo-Refined checkout, Qwen agent, BGE-M3
@@ -565,19 +428,12 @@ OpenAI base64 requests. If an older server is running, replace its
 serve_bge.py with the current script and restart it between experiments.
 
 ```bash
-cd /mnt/workspace/AgentMemoryBench
-bash scripts/run_everos.sh setup
-bash scripts/run_everos.sh check
-bash scripts/run_everos.sh smoke --jobs 1 --judge-jobs 1 --memory-jobs 1
+bash scripts/setup.sh everos
+bash scripts/run.sh check --memory everos
+bash scripts/run.sh smoke --memory everos --jobs 1 --judge-jobs 1 --memory-jobs 1
 ```
 
-The check writes two synthetic events and reopens their database. Both
-commands use paid SiliconFlow extraction. Only the Profile task (including
-regrouping) uses Qwen3.8-27B on local vLLM. Its optional
-`EVEROS_PROFILE_VLLM_API_KEY` defaults to `local`. Set EVEROS_SILICONFLOW_API_KEY
-or use the hidden prompt. The judge uses SILICONFLOW_API_KEY separately.
-The launcher defaults to one in-flight memory LLM call across the batch.
-This does not limit requests or tokens per minute.
+The check writes two synthetic events and reopens their database. All LLM roles, including Profile, use the memory service.
 
 Each stream embeds EverOS 1.8.0 in chat mode with a private local root.
 LoCoMo participants retain their names and distinct user IDs. QA and
@@ -593,54 +449,26 @@ before global BGE reranking. Nonempty profiles and up to ten episodes
 share the same 16,384-token injection cap. The built-in agent track and
 provider reranker are disabled. Measured hook usage excludes startup probes.
 
-Use `stage1` or `stage2` in place of `smoke` to reuse the corresponding
-B012 plans. Outputs go under `/mnt/data/AgentMemoryBench/outputs/qwen38-27b/online/fixed/b4-local-profile`.
-Keep the original `b4` runs separate. To test the new route on a saved QA
-without modifying the run, use `python -m scripts.probe_everos_write RUN --event 71`.
-This uses a temporary copy of the preceding rolling snapshot and calls both
-providers. Run after the old batch exits and before its slots are overwritten.
-Rerun the same command to resume.
+Use `stage1` or `stage2` in place of `smoke` to reuse the corresponding B012 plans.
 
 ### B5 online Agent Workflow Memory
 
-Use the B012 environment and local BGE-M3. Supply the induction key at
-the hidden prompt or via `AWM_SILICONFLOW_API_KEY`, separately from the
-judge. The standalone check uses one paid induction request on five synthetic
-SQL trajectories, then retrieves the result for a new query. The standard
-smoke has only two executions per stream and tests the cold start.
+Use the base environment and local BGE-M3. The check induces one workflow from five synthetic SQL trajectories. Smoke checks the cold start.
 
 ```bash
-bash scripts/run_awm.sh check
-bash scripts/run_awm.sh smoke --jobs 1 --judge-jobs 1
-bash scripts/run_awm.sh stage1 --jobs 6 --judge-jobs 3 --memory-jobs 1
+bash scripts/run.sh check --memory awm
+bash scripts/run.sh smoke --memory awm --jobs 1 --judge-jobs 1
+bash scripts/run.sh stage1 --memory awm --jobs 6 --judge-jobs 3 --memory-jobs 1
 ```
-
-Stage 1 and Stage 2 reuse the corresponding frozen B012 plans and write
-under `online/fixed/b5`. Repeat the original command to resume the batch.
 
 This adaptation of [Agent Workflow Memory](https://arxiv.org/abs/2409.07429)
 uses the [Mind2Web online action prompts](agentmemorybench/memories/awm/upstream/SOURCE.md).
 One buffer per stream collects all sessions and full-reward QA and execution
-events in order. Every five eligible events trigger one Qwen3-14B call at
+events in order. Every five eligible events trigger one memory model call at
 temperature zero using the same prompt. It retains the original flight
 example, permits facts needed for a reusable procedure and accepts NONE.
 A QA event contains the question and agent prediction. Batches do not overlap.
 Use a fresh output root for v4 if you have older AWM runs.
-
-To compare batch sizes 5 and 10, select a development stream with completed
-events. Both arms use the same eligible prefix and never write to the run.
-The first command only previews the cost in calls. The second sends the
-events to SiliconFlow and prints JSONL with workflows and per-arm metrics.
-
-```bash
-python -m scripts.compare_awm "$DEV_RUN" --limit 20
-python -m scripts.compare_awm "$DEV_RUN" --limit 20 --execute > awm-pilot.jsonl
-```
-
-Twenty eligible events require four plus two serial inductions. Compare
-NONE rates, distinct workflows, first nonempty batch position (zero-based),
-tokens and latency. Review the emitted workflows for reusable steps.
-This pilot measures induction only. It does not measure downstream task scores.
 
 From the next event onward, QA and execution search all workflows in that
 stream across domains. BGE-M3 embeds names and descriptions. The top eight
@@ -660,18 +488,15 @@ if you already started an eight-call XSkill batch.
 
 Use the existing Claude Code installation and an isolated Python 3.13
 environment. The check runs the upstream Agno agents with scripted provider
-replies. Smoke and stage runs use the task model for learning and SiliconFlow for judging.
+replies. Smoke and stage runs use the configured memory and judge services.
 
 ```bash
-bash scripts/run_xskill.sh setup
-bash scripts/run_xskill.sh check
-bash scripts/run_xskill.sh smoke --jobs 1 --judge-jobs 1 --memory-jobs 1
+bash scripts/setup.sh xskill
+bash scripts/run.sh check --memory xskill
+bash scripts/run.sh smoke --memory xskill --jobs 1 --judge-jobs 1 --memory-jobs 1
 ```
 
-Enter the SiliconFlow judge key separately. Press Enter at the XSkill prompt
-for local vLLM, or set `XSKILL_VLLM_API_KEY`. Each `--memory-jobs` slot covers
-one serial learning process. Stage runs reuse frozen B012 schedules.
-B6 writes under `online/fixed/b6-local`. Repeat the original command to resume.
+Repeat the original command to resume.
 
 Each stream starts with no skills. Claude Code discovers published skills in
 its isolated workspace. XSkill prefers the native `.jsonl` beside each trace.
@@ -686,7 +511,7 @@ skill version. Candidate contributions are recorded in the update reports.
 The [adapter notes](agentmemorybench/memories/xskill/SOURCE.md) describe
 the publication rules and differences from the upstream watcher.
 
-#### Input pilot
+#### Inspect a converted trajectory
 
 Convert a native Claude Code session locally without a model call. The
 default online view groups skill text with tool output and renders the
@@ -697,30 +522,17 @@ Omit `--reward` for unscored events.
 python -m scripts.convert_xskill tests/fixtures/xskill_sql.jsonl --output outputs/xskill-example --reward 1
 ```
 
-The separate pilot below compares four learning views of one controlled SQL
-session. It runs the upstream Agno split and clustering agents, not a benchmark
-suite. See [source and protocol](agentmemorybench/memories/xskill/SOURCE.md).
-Use a separate Python 3.13 environment and the local Qwen3.8-27B server.
-
-```bash
-uv venv --python 3.13 .venv-xskill
-uv pip install --python .venv-xskill/bin/python -e '.[xskill-pilot]'
-.venv-xskill/bin/python -m scripts.compare_xskill
-```
-
 ### B7 online ACE
 
 Run the [pinned upstream ACE roles](agentmemorybench/memories/ace/SOURCE.md)
 in a dedicated Python 3.13 environment. Setup downloads the GitHub source
 archive. To use a local copy set `AMB_ACE_ZIP` to the same revision's
-GitHub ZIP. The check uses three synthetic events and normally six paid
-Qwen3-14B requests. Supply the ACE key at the hidden prompt or through
-`ACE_SILICONFLOW_API_KEY`. The judge retains its own key.
+GitHub ZIP. The check uses three synthetic events and normally six memory LLM requests.
 
 ```bash
-bash scripts/run_ace.sh setup
-bash scripts/run_ace.sh check
-bash scripts/run_ace.sh smoke --jobs 1 --judge-jobs 1 --memory-jobs 1
+bash scripts/setup.sh ace
+bash scripts/run.sh check --memory ace
+bash scripts/run.sh smoke --memory ace --jobs 1 --judge-jobs 1 --memory-jobs 1
 ```
 
 Session, QA and execution each run Reflector and Curator in order.
@@ -741,20 +553,17 @@ the event date authoritative and sends single text blocks as strings.
 Replies with neither visible text nor tool calls trigger the normal retry
 policy. Explicit text skips remain valid. The synthetic check prints HTTP
 response field names, lengths and tool names without logging message bodies.
-Use a fresh output root for v3 to avoid reusing earlier completed streams.
+
 
 Use the [pinned ReMe engine](https://github.com/agentscope-ai/ReMe/tree/0f2f673494a5f601462ae470d065e9597e56e9d8).
 Setup installs only the `reme` extra in a Python 3.13 environment with MCP 2.
 The separate `claude` extra pins MCP 1 for the other baselines. Keep the existing
-Claude Code binary and local BGE-M3 service. ReMe v5 uses the local task model
-at `http://127.0.0.1:18080/v1`. Press Enter at the ReMe prompt for the local
-placeholder or set `REME_VLLM_API_KEY`. The judge still requires its own
-SiliconFlow key. Set `--memory-jobs` to limit concurrent memory LLM requests.
+Claude Code binary and local BGE-M3 service. Set `--memory-jobs` to limit concurrent memory LLM requests.
 
 ```bash
-bash scripts/run_reme.sh setup
-bash scripts/run_reme.sh check
-bash scripts/run_reme.sh smoke --jobs 1 --judge-jobs 1 --memory-jobs 1
+bash scripts/setup.sh reme
+bash scripts/run.sh check --memory reme
+bash scripts/run.sh smoke --memory reme --jobs 1 --judge-jobs 1 --memory-jobs 1
 ```
 
 Each stream owns one workspace. Auto Memory sees dated speaker turns or
@@ -765,13 +574,10 @@ Auto Dream runs after the final event of each LoCoMo session, including
 the last session of a plan. No cron jobs or background file watchers run.
 We synchronously index daily and digest notes before the next event.
 Search uses BM25 and BGE-M3 with native link expansion and a limit of five.
-Memory calls follow the agent `--model` and request disabled thinking. Writes count
+Memory calls use the configured memory service with thinking disabled. Writes count
 changed daily cards and created or updated digest nodes. Two alternating
 workspace snapshots retain note modification times so Auto Dream can skip
-unchanged sources after resumption. Stage runs reuse B012 plans and
-write to `online/fixed/b8-local-v5`. This keeps v5 results separate from
-older runs where vLLM could ignore the top-level thinking switch. Only local
-learning requests set `chat_template_kwargs.enable_thinking=false`.
+unchanged sources after resumption. Use a fresh output root when changing memory models.
 
 ReMe events expose `auto_memory_*` and `auto_dream_*` in the checkpoint
 record's `cost` and in `events.jsonl`. Each phase reports `runs` (job starts),
@@ -803,8 +609,8 @@ exposes `skills_dir` instead and needs no retrieval tokenizer. See
 
 The stream loop delegates individual events and retries to `execution/`.
 `checkpoints.py` validates committed events, while `tracing/episode.py`
-recovers graded episodes. DSW launchers share `scripts/common.sh` and
-retain their method-specific setup commands.
+recovers graded episodes. The launcher selects the interpreter from the method registry.
+
 
 ### Inspect model and environment turns
 

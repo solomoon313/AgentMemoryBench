@@ -1,0 +1,21 @@
+# Override the two loopback URLs with AMB_MEMORY_URL and AMB_JUDGE_URL for a second host.
+[memory]
+provider = "vllm"
+model = "Qwen/Qwen3.5-9B"
+base_url = "http://127.0.0.1:18084/v1"
+timeout = 180
+
+[judge]
+provider = "vllm"
+model = "Qwen/Qwen3-14B"
+base_url = "http://127.0.0.1:18083/v1"
+timeout = 120
+
+[embedding]
+model = "BAAI/bge-m3"
+base_url = "http://127.0.0.1:18081/v1"
+tokenizer = "/opt/llm-serving/models/bge-m3/tokenizer.json"
+
+[reranker]
+model = "BAAI/bge-reranker-v2-m3"
+base_url = "http://127.0.0.1:18082/v1"

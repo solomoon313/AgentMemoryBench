@@ -1,4 +1,4 @@
-"""Run two synthetic events with local Qwen3.8-27B and BGE-M3, then reopen the workspace."""
+"""Run two synthetic events with the configured LLM and BGE-M3, then reopen the workspace."""
 
 import os
 import json
@@ -13,7 +13,7 @@ from agentmemorybench.memories.reme.memory import ReMe
 
 
 def main():
-    os.environ[siliconflow.REME_KEY] = siliconflow.api_key("ReMe")
+    os.environ[siliconflow.key_name("ReMe")] = siliconflow.api_key("ReMe")
     stamp = "3:47 pm on 17 March, 2022"
     text = "I prefer the Orchard database for weekly inventory reports."
     conversation = dict(

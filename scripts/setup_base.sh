@@ -1,21 +1,5 @@
 #!/usr/bin/env bash
-# This script can also run from persistent storage after DSW clears the checkout.
 set -euo pipefail
-
-repo="${AMB_REPO_DIR:-/mnt/workspace/AgentMemoryBench}"
-if [[ ! -d "$repo/.git" ]]; then
-    origin=https://github.com/solomoon313/AgentMemoryBench.git
-    bundle="$(dirname "$0")/AgentMemoryBench-rewrite.bundle"
-    if [[ -f "$bundle" ]]; then
-        git clone --branch rewrite "$bundle" "$repo"
-        git -C "$repo" remote set-url origin "$origin"
-    else
-        git clone --depth 1 --branch rewrite "$origin" "$repo"
-    fi
-fi
-cd "$repo"
-git log -1 --oneline
-
 if [[ ! -x .venv/bin/python ]]; then
     python3 -m venv .venv
 fi

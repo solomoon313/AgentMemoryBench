@@ -3,6 +3,8 @@
 import os
 from getpass import getpass
 
+from .services import JUDGE, MEMORY
+
 BASE_URL = "https://api.siliconflow.cn/v1"
 MEM0_KEY = "MEM0_SILICONFLOW_API_KEY"
 AWM_KEY = "AWM_SILICONFLOW_API_KEY"
@@ -17,17 +19,32 @@ class AccountPaused(RuntimeError):
     """Retrying with the same account cannot fix a key or balance error."""
 
 
+def service(role):
+    if role == "Embedding":
+        return {}
+    return JUDGE if role == "Judge" else MEMORY
+
+
+def local(role):
+    spec = service(role)
+    return spec["provider"] == "vllm" if spec else role in LOCAL_ROLES
+
+
 def key_name(role: str) -> str:
+    if service(role):
+        return "AMB_JUDGE_API_KEY" if role == "Judge" else "AMB_MEMORY_API_KEY"
     if role in {"Judge", "Embedding"}:
         return "SILICONFLOW_API_KEY"
-    if role in LOCAL_ROLES:
+    if local(role):
         return f"{role.upper()}_VLLM_API_KEY"
     return f"{role.upper()}_SILICONFLOW_API_KEY"
 
 
 def api_key(role: str) -> str:
     env = key_name(role)
-    if role in LOCAL_ROLES:
+    if service(role) and local(role):
+        return os.getenv(env, "").strip() or "local"
+    if local(role):
         key = os.getenv(env) or getpass(f"{role} local vLLM API key (hidden, Enter for local): ")
         return key.strip() or "local"
     key = os.getenv(env) or getpass(f"{role} SiliconFlow API key (hidden): ")
@@ -38,7 +55,7 @@ def api_key(role: str) -> str:
 
 def check_account_error(cause, role):
     status = getattr(cause, "status_code", None)
-    if role in LOCAL_ROLES:
+    if local(role):
         if status in (401, 403):
             raise AccountPaused(f"{role}: local vLLM rejected the API key") from cause
         return
@@ -71,7 +88,7 @@ def check_account_error(cause, role):
 def redact(message: str) -> str:
     for name, key in os.environ.items():
         if key and (
-            name.endswith(("SILICONFLOW_API_KEY", "_VLLM_API_KEY")) or name == "ANTHROPIC_API_KEY"
+            name.endswith("_API_KEY")
         ):
             message = message.replace(key, "[redacted]")
     return message

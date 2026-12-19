@@ -1,0 +1,5 @@
+[agent]
+model = "Qwen/Qwen3.8-27B"
+base_url = "http://127.0.0.1:18080"
+tokenizer = "/opt/llm-serving/models/Qwen3.8-27B/tokenizer.json"
+output = "outputs/qwen38-27b/online/fixed"

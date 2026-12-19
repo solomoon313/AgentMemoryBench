@@ -38,15 +38,15 @@ def test_recorded_episode():
     class Gateway(BaseHTTPRequestHandler):
         def do_POST(self):
             assert self.headers["x-api-key"] == "test-secret"
+            # Consume the POST before closing the test connection (Windows can reset it).
+            body = self.rfile.read(int(self.headers["content-length"]))
             if self.path.endswith("?limited"):
                 self.send_response(429)
                 self.send_header("retry-after", "2")
                 self.end_headers()
                 self.wfile.write(b'{"error":"limited"}')
                 return
-            seen.append(
-                (self.path, json.loads(self.rfile.read(int(self.headers["content-length"]))))
-            )
+            seen.append((self.path, json.loads(body)))
             self.send_response(200)
             self.send_header(
                 "content-type", "text/event-stream" if len(seen) == 2 else "application/json"

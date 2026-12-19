@@ -1,5 +1,6 @@
 """Check a named session and a failed execution, then reopen both from disk."""
 
+import os
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,6 +10,9 @@ from agentmemorybench.memories.everos.memory import EverOS
 
 
 def main():
+    from agentmemorybench import siliconflow
+
+    os.environ[siliconflow.key_name("EverOS")] = siliconflow.api_key("EverOS")
     session = dict(
         session_index=1,
         date_time="3:47 pm on 17 March, 2022",

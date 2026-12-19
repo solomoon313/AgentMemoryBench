@@ -14,7 +14,7 @@ from agentmemorybench.execution import event as event_module
 from agentmemorybench.execution.retry import run_stage
 from agentmemorybench.memories.awm.memory import AWM, parse_workflows
 from agentmemorybench.memories.base import MemoryQuery, MemoryUsage
-from scripts.check_awm import example
+from scripts.checks.check_awm import example
 
 
 @pytest.fixture
@@ -156,45 +156,6 @@ def test_none_clears_mixed_batch_on_resume(service, tmp_path):
             bank.restore(checkpoint)
         assert [entry["position"] for entry in bank.pending] == [6]
         assert not bank.entries
-
-
-def test_offline_paired_batches(service, tmp_path, monkeypatch, capsys):
-    import sys
-    from scripts import compare_awm
-
-    events = (
-        [dict(kind="session", text="dialogue")]
-        + [dict(kind="qa", question=f"Q{i}") for i in range(9)]
-        + [dict(kind="execution", task="os-std")]
-    )
-    rows = [
-        dict(
-            position=i,
-            kind=e["kind"],
-            reward=0 if i == 1 else 1,
-            cli=dict(result="prediction"),
-            answer="PRIVATE",
-            trace="episode.json",
-        )
-        for i, e in enumerate(events)
-    ]
-    (tmp_path / "manifest.json").write_text(json.dumps(dict(events=events)))
-    (tmp_path / "events.jsonl").write_text("\n".join(map(json.dumps, rows)))
-    (tmp_path / "episode.json").write_text(
-        json.dumps(dict(worker=dict(request="live task", turns=[]), reward=1))
-    )
-    monkeypatch.setattr(sys, "argv", ["compare_awm", str(tmp_path), "--limit", "10"])
-    compare_awm.main()
-    assert json.loads(capsys.readouterr().out)["planned_calls"] == 3
-    service.assert_not_called()
-    with closing(AWM(None, "local", tmp_path)) as bank:
-        results = list(compare_awm.compare(bank.client, compare_awm.candidates(tmp_path, 10)))
-    a, b, five, c, ten = results
-    assert a["positions"] + b["positions"] == c["positions"] == [0, *range(2, 11)]
-    assert five["calls"] == 2 and ten["calls"] == 1
-    assert five["input_tokens"] == 200 and ten["input_tokens"] == 100
-    assert "PRIVATE" not in str(service.call_args_list)
-    assert "live task" in str(service.call_args)
 
 
 def test_input_errors():
