@@ -25,6 +25,8 @@ def scripted_worker():
 
     from agentmemorybench.memories.xskill import learn
 
+    assert Path(learn.__file__).resolve().is_relative_to(Path(__file__).resolve().parents[1])
+
     def create(self, **kwargs):
         assert kwargs["model"] == MEMORY.get("model", "test-agent")
         body = kwargs["extra_body"]
@@ -136,8 +138,11 @@ def test_online_evolution(tmp_path, monkeypatch):
         assert kwargs["env"][siliconflow.key_name("XSkill")] == "stub"
         if cmd[-1] == "traj_000000":
             kwargs["env"]["AMB_TEST_REPEAT"] = "1"
-        result = run([sys.executable, str(Path(__file__).resolve()), *cmd[3:]], **kwargs)
-        return result
+        # Running a test file directly puts tests/ first. A shared editable
+        # install may point to a different checkout than this worktree.
+        script = Path(__file__).resolve()
+        kwargs["env"]["PYTHONPATH"] = str(script.parents[1])
+        return run([sys.executable, str(script), *cmd[3:]], **kwargs)
 
     monkeypatch.setattr(subprocess, "run", local)
     ctx = SimpleNamespace(
