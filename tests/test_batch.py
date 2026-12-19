@@ -3,6 +3,7 @@ import json
 import sys
 from contextlib import nullcontext
 from functools import partial
+from multiprocessing import current_process
 from time import sleep
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -262,6 +263,18 @@ def test_resume_selects_one_stream(tmp_path, monkeypatch):
     assert run.call_args.args[1] == [(names[1], "none")]
     assert run.call_args.args[0].keywords["retries"] == 5
     assert run.call_args.kwargs["judge_jobs"] == 2
+
+
+def report_worker(slug, memory, *, updates, **kwargs):
+    updates.put((slug, 1, 1, "Saved", "complete", None, None, None))
+    return current_process().name
+
+
+@pytest.mark.parametrize("method, expected_workers", [("everos", 2), ("none", 1)])
+def test_stream_worker_lifetime(method, expected_workers):
+    pending = [("db", method), ("os", method)]
+    workers = batch.run_parallel(report_worker, pending, jobs=1, plain=True)
+    assert len(set(workers)) == expected_workers
 
 
 def check_limits(slug, memory, *, updates, judge_slots, memory_slots, global_pause):

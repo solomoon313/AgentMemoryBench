@@ -152,7 +152,9 @@ def run_parallel(
 
     count = min(jobs, len(pending))
     ctx = get_context("spawn")
-    with ctx.Manager() as manager, ctx.Pool(count) as pool:
+    # EverOS 1.8 caches LanceDB asyncio locks by table across stream event loops.
+    fresh_workers = any(method == "everos" for _, method in pending)
+    with ctx.Manager() as manager, ctx.Pool(count, maxtasksperchild=1 if fresh_workers else None) as pool:
         updates = manager.Queue()
 
         global_pause = manager.Event()
