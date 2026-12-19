@@ -46,6 +46,13 @@ one record with the mean TaskAgent UX score for the episode. Model-reported
 names remain in the atom records. No description optimization or traffic
 split runs. An accepted staging change merges into main immediately.
 
+In v7, AMB uses the pinned TaskAgent User-block parser to find the last
+legal split boundary. An Agno post-hook ends the split run when submit_atom
+accepts that boundary (including a successful merge). Further starts must
+be strictly increasing, so none remain. Rejected proposals leave the run
+open for corrections. TaskAgent still derives ranges and checks EOF coverage.
+The update receipt records the accepted boundary in `split_last_line`.
+
 Since v5, AMB uses the configured memory model through the original Agno factory.
 Agno 3.3.4 can keep offering tools after refusing further executions.
 For each learning agent (split, cluster, edit), AMB removes tools for

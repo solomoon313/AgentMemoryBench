@@ -480,8 +480,9 @@ model call.
 
 ### B6 online XSkill
 
-Protocol v6 asks the cluster and edit agents for English skill descriptions.
-Use a fresh output directory when switching from v5. It keeps Agno's
+Protocol v7 stops splitting after the last legal User boundary is accepted.
+It retains v6's English skill descriptions and requires a fresh output
+directory when switching from older protocols. It keeps Agno's
 20-tool limit per learning agent. After 20 tool
 requests or 20 model calls, the next completion has no tools. Each stage
 still validates its output. The promotion

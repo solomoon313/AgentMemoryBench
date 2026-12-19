@@ -131,6 +131,46 @@ def scripted_worker():
     learn.main()
 
 
+def test_stop_only_after_accepted_last_boundary(tmp_path):
+    pytest.importorskip("xskill")
+    from agno.tools.function import FunctionCall
+    from xskill.agents.agent_tools import make_task_agent_tools
+    from xskill.agents.task_agent import _extract_user_blocks
+    from agentmemorybench.memories.xskill.learn import stop_at_last_boundary
+
+    path = tmp_path / "multi.md"
+    path.write_text("## User\nBuild a table.\n\n## User\nFind the oldest row.\n")
+    lines = path.read_text().splitlines(keepends=True)
+    first, last = _extract_user_blocks(lines)
+    submitted, info = [], {}
+    tools = make_task_agent_tools(
+        submitted=submitted,
+        valid_lines=[first, last],
+        resume_line=1,
+        total_lines=len(lines),
+        all_lines=lines,
+        user_msg="",
+    )
+    stop_at_last_boundary(tools, path, info)
+    tool = next(t for t in tools if t.name == "submit_atom")
+
+    def submit(line, intent, score):
+        fc = FunctionCall(
+            function=tool,
+            arguments=dict(start_line=line, intent=intent, summary=intent, ux_score=score),
+        )
+        fc.execute()
+        return fc.result
+
+    assert submit(first, "Create database table", 7).startswith("ok:")
+    assert not tool.stop_after_tool_call and not info
+    assert submit(last, "Find oldest row", 11).startswith("error:")
+    assert not tool.stop_after_tool_call and not info
+    assert submit(last, "Find oldest row", 8).startswith("ok:")
+    assert tool.stop_after_tool_call and info["split_last_line"] == last
+    assert [a["start_line"] for a in submitted] == [first, last]
+
+
 def test_online_evolution(tmp_path, monkeypatch):
     pytest.importorskip("xskill")
     monkeypatch.setenv(siliconflow.key_name("XSkill"), "stub")
@@ -168,9 +208,11 @@ def test_online_evolution(tmp_path, monkeypatch):
         log = next(bank.store.glob("traj_000000.*.calls.jsonl"))
         calls = [json.loads(line) for line in log.read_text().splitlines()]
         split = [r for r in calls if r["stage"] == "split"]
-        assert len(split) == 21 and split[-1]["final"] and not split[-1]["tools"]
-        assert split[-1]["requested"] == 20
-        assert calls[21]["stage"] == "cluster" and calls[21]["call"] == 1
+        assert len(split) == 1 and split[0]["tools"] == ["submit_atom"]
+        assert (
+            json.loads((bank.store / "traj_000000.update.json").read_text())["split_last_line"] > 0
+        )
+        assert calls[1]["stage"] == "cluster" and calls[1]["call"] == 1
         assert "Find earliest titles" not in log.read_text()
     ctx.completed = [{}]
     with closing(XSkill(ctx)) as bank:

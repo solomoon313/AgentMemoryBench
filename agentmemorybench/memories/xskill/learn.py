@@ -25,6 +25,24 @@ def description_instructions(stage, prompt):
     return prompt
 
 
+def stop_at_last_boundary(tools, path, info):
+    from xskill.agents.task_agent import _extract_user_blocks
+
+    # TaskAgent has already found at least one pending User block. Its
+    # resume filter drops only a prefix, so the last boundary is unchanged.
+    lines = path.read_text(encoding="utf8").splitlines(keepends=True)
+    last = max(_extract_user_blocks(lines))
+    submit = next(tool for tool in tools if tool.name == "submit_atom")
+
+    def after_submit(fc):
+        # Upstream returns error strings even for a successful Python call.
+        if str(fc.result).startswith("ok:") and int(fc.arguments["start_line"]) == last:
+            fc.function.stop_after_tool_call = True
+            info["split_last_line"] = last
+
+    submit.post_hook = after_submit
+
+
 def learn(root, name, info):
     from xskill.agents import agent_tools
     from xskill.agents.agno_factory import make_default_factory
@@ -64,6 +82,8 @@ def learn(root, name, info):
         build = make_default_factory(config, stage=stage, spill_root=spill)
 
         def create(**kwargs):
+            if stage == "split":
+                stop_at_last_boundary(kwargs["tools"], traj / f"{name}.md", info)
             kwargs["instructions"] = [
                 description_instructions(stage, text) for text in kwargs["instructions"]
             ]
