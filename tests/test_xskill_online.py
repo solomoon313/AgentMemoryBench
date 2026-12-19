@@ -13,6 +13,7 @@ import pytest
 from agentmemorybench import siliconflow
 from agentmemorybench.memories.base import MemoryEvent, MemoryUsage
 from agentmemorybench.memories.xskill.memory import XSkill
+from agentmemorybench.services import MEMORY
 
 
 def scripted_worker():
@@ -24,8 +25,11 @@ def scripted_worker():
     from agentmemorybench.memories.xskill import learn
 
     def create(self, **kwargs):
-        assert kwargs["model"] == "test-agent"
-        assert kwargs["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False
+        assert kwargs["model"] == MEMORY.get("model", "test-agent")
+        body = kwargs["extra_body"]
+        if MEMORY.get("provider", "vllm") == "vllm":
+            body = body["chat_template_kwargs"]
+        assert body["enable_thinking"] is False
         tools = [t["function"]["name"] for t in kwargs["tools"]]
         msgs = kwargs["messages"]
         n = sum(m["role"] == "tool" for m in msgs)
@@ -116,11 +120,13 @@ def scripted_worker():
 
 def test_online_evolution(tmp_path, monkeypatch):
     pytest.importorskip("xskill")
-    monkeypatch.setenv("XSKILL_VLLM_API_KEY", "stub")
+    monkeypatch.setenv(siliconflow.key_name("XSkill"), "stub")
     run = subprocess.run
 
     def local(cmd, **kwargs):
         assert cmd[2] == "agentmemorybench.memories.xskill.learn"
+        assert kwargs["env"]["XSKILL_MODEL"] == MEMORY.get("model", "test-agent")
+        assert kwargs["env"][siliconflow.key_name("XSkill")] == "stub"
         result = run([sys.executable, str(Path(__file__).resolve()), *cmd[3:]], **kwargs)
         return result
 
