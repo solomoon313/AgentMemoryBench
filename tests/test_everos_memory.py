@@ -51,6 +51,78 @@ def test_profile_update_host_date(capsys):
     assert capsys.readouterr().out.count("removed 5 observed_at fields") == 1
 
 
+def test_atomic_recovery_across_provider_restore():
+    pytest.importorskip("everos")
+    import httpx
+    from openai import APITimeoutError
+    from unittest.mock import AsyncMock
+    from everalgo.user_memory._replies import _AtomicFactsReply
+    from everalgo.user_memory.episode._replies import _SummaryReply
+    from everos.component.llm.openai_provider import OpenAIProvider, LLMCallError
+    from agentmemorybench.memories.everos.memory import ATOMIC_FIELDS
+
+    bank = EverOS.__new__(EverOS)
+    bank.slots = BoundedSemaphore(2)
+    bank.usage = MemoryUsage()
+    bank.atomic_retry = False
+    bank.atomic_metrics = dict.fromkeys(ATOMIC_FIELDS, 0)
+    body = {"chat_template_kwargs": {"enable_thinking": False}}
+    req = dict(messages=[], extra_body=body)
+    raw = '{"atomic_facts":{"atomic_fact":["one"]}}'
+
+    def reply(content, reason="stop"):
+        choice = SimpleNamespace(
+            message=SimpleNamespace(content=content, refusal=None), finish_reason=reason
+        )
+        usage = SimpleNamespace(prompt_tokens=11, completion_tokens=7, total_tokens=18)
+        return SimpleNamespace(model="test", choices=[choice], usage=usage)
+
+    def open_provider(*responses):
+        bank.failure = None
+        p = OpenAIProvider(model="test", api_key="stub")
+        api = p._client.chat.completions
+        api.create = send = AsyncMock(side_effect=responses)
+        bank._install_atomic_recovery(p)
+        bank._meter(api, llm=True)
+        return p, send
+
+    async def run():
+        timeout = APITimeoutError(request=httpx.Request("POST", "http://localhost"))
+        p, send = open_provider(timeout)
+        for _ in range(3):
+            with pytest.raises(LLMCallError):
+                await p._request_valid_reply(req, _AtomicFactsReply)
+        send.assert_awaited_once_with(**req)
+        assert bank.atomic_metrics["everos_atomic_timeout_count"] == 1
+        await p._client.close()
+
+        p, send = open_provider(
+            reply('{"summary":"ok"}'),
+            reply(raw),
+            reply(raw),
+            reply("x" * 800, "length"),
+            reply(raw),
+            reply("{}"),
+            reply(raw),
+        )
+        await p._request_valid_reply(req, _SummaryReply)
+        for _ in range(4):
+            assert await p._request_valid_reply(req, _AtomicFactsReply) == raw
+        calls = [c.kwargs for c in send.await_args_list]
+        for i, call in enumerate(calls):
+            if i in (1, 4):
+                assert call == dict(req, extra_body=dict(body, repetition_penalty=1.05))
+            else:
+                assert call == req
+        assert len(calls) == 7 and bank.usage.llm_calls == 7
+        assert "repetition_penalty" not in body
+        assert bank.atomic_metrics["everos_atomic_fallback_calls"] == 2
+        assert bank.atomic_metrics["everos_atomic_fallback_tokens"] == 36
+        await p._client.close()
+
+    asyncio.run(run())
+
+
 def test_timeout_after_restore_hides_query():
     import httpx
     from openai import APITimeoutError

@@ -7,7 +7,9 @@ import os
 import shutil
 import sqlite3
 import time
+from collections import Counter
 from contextlib import closing
+from contextvars import ContextVar
 from dataclasses import fields
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -25,6 +27,11 @@ TOP_K = 10
 PROTOCOL = "personal-named-union-v3" if MEMORY else "personal-named-union-local-profile-v2"
 PROFILE_MODEL = MEMORY.get("model", "Qwen/Qwen3.8-27B")
 SCOPE = dict(app_id="amb", project_id="stream")
+ATOMIC_FIELDS = (
+    "everos_atomic_fallback_calls",
+    "everos_atomic_fallback_tokens",
+    "everos_atomic_timeout_count",
+)
 
 
 def configure_llms(settings, key):
@@ -121,6 +128,60 @@ def candidates(owners, results):
 
 
 class EverOS:
+    def _install_atomic_recovery(self, provider):
+        """Tag only atomic attempts. The SDK client can also serve unrelated tasks."""
+        from everalgo.user_memory._replies import _AtomicFactsReply
+        from everos.component.llm.openai_provider import _AttemptFailedError
+        from openai import APITimeoutError
+
+        current = ContextVar("atomic_attempt", default=None)
+        original = provider._attempt
+        api = provider._client.chat.completions
+        send = api.create
+
+        async def attempt(request, response_format, attempt):
+            if response_format is not _AtomicFactsReply:
+                return await original(request, response_format, attempt)
+            replies = []
+            token = current.set(replies)
+            try:
+                result = await original(request, response_format, attempt)
+                self.atomic_retry = False
+                return result
+            except _AttemptFailedError as exc:
+                if replies and exc.reason in ("cut_short", "invalid_reply"):
+                    text = replies[0].choices[0].message.content or ""
+                    grams = Counter(text[i : i + 32] for i in range(len(text) - 31))
+                    if max(grams.values(), default=0) >= 32:
+                        self.atomic_retry = True
+                raise
+            finally:
+                current.reset(token)
+
+        # Installed inside meter_async so a cached failure never counts as a send.
+        async def create(**kwargs):
+            replies = current.get()
+            if replies is None:
+                return await send(**kwargs)
+            fallback = self.atomic_retry
+            if fallback:
+                kwargs["extra_body"] = dict(kwargs.get("extra_body") or {}, repetition_penalty=1.05)
+                self.atomic_metrics["everos_atomic_fallback_calls"] += 1
+                print("EverOS Atomic Facts retry repetition_penalty=1.05", flush=True)
+            try:
+                reply = await send(**kwargs)
+            except APITimeoutError:
+                self.atomic_metrics["everos_atomic_timeout_count"] += 1
+                self.atomic_retry = True
+                raise
+            replies.append(reply)
+            if fallback:
+                self.atomic_metrics["everos_atomic_fallback_tokens"] += reply.usage.total_tokens
+            return reply
+
+        provider._attempt = attempt
+        api.create = create
+
     def __init__(self, run, completed, slots, conversation, events):
         import httpx
 
@@ -171,6 +232,8 @@ class EverOS:
             configure_llms(settings, self.key)
             providers = build_providers(settings)
             install_profile_repair(providers.llms.profile)
+            if MEMORY.get("provider") == "vllm":
+                self._install_atomic_recovery(providers.llms.atomic_fact)
             self.profile_client = providers.llms.profile._client
             self.app = build_application(settings, providers=providers)
         finally:
@@ -275,6 +338,11 @@ class EverOS:
         shutil.copyfile(archive, self.store / f"slot-{completed % 2}.zip")
 
     def update(self, event: MemoryEvent, *, usage: MemoryUsage):
+        # The outer write retry reuses usage but rebuilds providers from the snapshot.
+        if getattr(self, "_atomic_usage", None) is not usage:
+            self._atomic_usage = usage
+            self.atomic_metrics = dict.fromkeys(ATOMIC_FIELDS, 0)
+            self.atomic_retry = False
         self.usage = usage
         stamp, messages = self.clock[event.position]
         if event.kind != "session":
@@ -301,6 +369,7 @@ class EverOS:
             before = time.monotonic()
             self._snapshot(event.position + 1)
             usage.snapshot_elapsed_s = round(time.monotonic() - before, 6)
+            return self.atomic_metrics
         except Exception as exc:
             from openai import APITimeoutError
 

@@ -8,6 +8,9 @@ from pathlib import Path
 from ..memories.ace.memory import RECOVERY_FIELDS
 from ..memories.awm.memory import METRICS as AWM_FIELDS
 from ..memories.base import MemoryUsage
+from ..memories.everos.memory import ATOMIC_FIELDS
+
+RECORDED_COUNTERS = (*RECOVERY_FIELDS, *AWM_FIELDS, *ATOMIC_FIELDS)
 
 
 def _total(values):
@@ -162,10 +165,9 @@ def summarize(records: list[dict]) -> dict:
 
     def group(rows):
         totals = {
-            # AWM counters describe only batches with parser telemetry.
+            # Recovery and parser counters cover instrumented events only.
             key: _total(
-                row["cost"].get(key, 0 if key in RECOVERY_FIELDS or key in AWM_FIELDS else None)
-                for row in rows
+                row["cost"].get(key, 0 if key in RECORDED_COUNTERS else None) for row in rows
             )
             for key in dict.fromkeys(key for row in rows for key in row["cost"])
         }

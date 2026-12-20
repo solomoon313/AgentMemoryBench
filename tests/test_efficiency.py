@@ -124,6 +124,36 @@ def test_memory_timing_and_legacy_costs():
     assert totals["update_excl_snapshot_s"] == 5.25
 
 
+def test_everos_atomic_recovery_report_with_old_checkpoint(tmp_path):
+    import csv
+
+    from agentmemorybench import batch
+    from agentmemorybench.evaluation.efficiency import summarize
+
+    rows = []
+    for kind in ("qa", "execution"):
+        row = dict(kind=kind, reward=1, elapsed_s=2, update_elapsed_s=1)
+        row["cost"] = event_cost(
+            row, None, MemoryUsage(), MemoryUsage(actual_writes=1), dict(judge_calls=0)
+        )
+        rows.append(row)
+    rows[1]["cost"].update(
+        everos_atomic_timeout_count=1,
+        everos_atomic_fallback_calls=1,
+        everos_atomic_fallback_tokens=1509,
+    )
+    report = summarize(rows)
+    report.update(qa_correct=1, execution_successes=1, wall_elapsed_s=7)
+    path = tmp_path / "runs/everos/os"
+    path.mkdir(parents=True)
+    (path / "cost.json").write_text(json.dumps(report))
+    batch.report(tmp_path, ["everos/os"])
+    with (tmp_path / "summary.csv").open() as file:
+        record = next(csv.DictReader(file))
+    assert record["everos_atomic_timeout_count"] == record["everos_atomic_fallback_calls"] == "1"
+    assert record["everos_atomic_fallback_tokens"] == "1509"
+
+
 def test_xskill_report_and_status(tmp_path):
     import csv
     from collections import Counter

@@ -440,6 +440,19 @@ For Episode profile updates rejected for an extra model-supplied
 `observed_at` on an explicit item, the adapter removes that field and runs
 the original validator again. EverOS retains control of timestamps during
 merge. Successful repairs are counted in the stream log.
+
+For local vLLM Atomic Facts only, the first request retains the original
+decoding settings. After an SDK timeout, or a truncated or invalid reply
+with a 32-character substring repeated at least 32 times (overlaps counted),
+existing retries for this event use a repetition penalty of 1.05 until
+validation succeeds. A new event or process starts without that penalty.
+The repetition threshold is a diagnostic heuristic. There is no new output
+cap, extra retry budget, or change to the schema. Event costs and summary.csv
+report `everos_atomic_timeout_count`, `everos_atomic_fallback_calls` and
+`everos_atomic_fallback_tokens` for instrumented, committed updates.
+Timeouts have no returned token usage. Fallback tokens are already included
+in memory LLM totals. Record the deployment point when resuming older runs.
+
 LoCoMo participants retain their names and distinct user IDs. QA and
 execution history including visible feedback belongs to observer. Session
 times are interpreted as UTC, turns advance by milliseconds and later

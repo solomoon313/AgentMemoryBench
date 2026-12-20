@@ -6,6 +6,7 @@ from pathlib import Path
 
 from ..memories.ace.memory import RECOVERY_FIELDS
 from ..memories.awm.memory import METRICS as AWM_FIELDS
+from ..memories.everos.memory import ATOMIC_FIELDS
 from ..memories.reme.memory import PHASE_FIELDS
 from ..memories.xskill.memory import METRICS as XSKILL_FIELDS
 from .efficiency import memory_metrics, reported_coverage
@@ -22,6 +23,8 @@ def report(root: Path, streams: list[str]):
         metrics.extend(RECOVERY_FIELDS)
     if any(slug.startswith("awm/") for slug in streams):
         metrics.extend(AWM_FIELDS)
+    if any(slug.startswith("everos/") for slug in streams):
+        metrics.extend(ATOMIC_FIELDS)
     if any(slug.startswith("reme/") for slug in streams):
         metrics.extend(PHASE_FIELDS)
     if any(slug.startswith("xskill/") for slug in streams):
