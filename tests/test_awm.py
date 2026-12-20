@@ -3,6 +3,7 @@
 import json
 from contextlib import closing
 from dataclasses import replace
+from pathlib import Path
 from threading import BoundedSemaphore, Event
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -26,7 +27,11 @@ Look up the largest value
 execute_sql: inspect <table>
 execute_sql: select the maximum of <field>"""
     result = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=workflow + "\n\n" + workflow))],
+        choices=[
+            SimpleNamespace(
+                finish_reason="stop", message=SimpleNamespace(content=workflow + "\n\n" + workflow)
+            )
+        ],
         usage=SimpleNamespace(prompt_tokens=100, completion_tokens=25),
     )
     create = Mock(return_value=result)
@@ -164,9 +169,66 @@ def test_input_errors():
     valid = "## compare\nCompute the delta between two counts\nquery\nsubtract"
     assert parse_workflows(ONE_SHOT + "\n" + valid) == [valid]
     assert parse_workflows("NONE") == []
-    for text in ["", "not a workflow", "## one\nDescription\nstep 1"]:
+    for text in [
+        "",
+        "not a workflow",
+        "## one\nDescription",
+        "## one\nDescription\nstep 1\n## bad",
+    ]:
         with pytest.raises(RuntimeError):
             parse_workflows(text)
+
+
+def test_single_step_recovery(service, tmp_path):
+    text = (Path(__file__).parent / "fixtures/awm_alfworld_single.md").read_text().strip()
+    choice = service.return_value.choices[0]
+    choice.message.content = text
+    saved = []
+    last = replace(example(4), position=170)
+    with closing(AWM(None, "local", tmp_path)) as bank:
+        for i, pos in enumerate((160, 161, 164, 165)):
+            event = replace(example(i), position=pos)
+            usage = MemoryUsage()
+            bank.update(event, usage=usage)
+            saved.append(bank.checkpoint(event, usage))
+        choice.finish_reason = "length"
+        with pytest.raises(RuntimeError, match="length"):
+            bank.update(last, usage=MemoryUsage())
+        assert len(bank.pending) == 4
+        assert not (bank.folder / "000170.json").exists()
+    choice.finish_reason = "stop"
+    for _ in range(2):
+        with closing(AWM(None, "local", tmp_path)) as bank:
+            for item in saved:
+                bank.restore(item.copy())
+            usage = MemoryUsage()
+            metrics = bank.update(last, usage=usage)
+            assert metrics == dict(
+                awm_batches_observed=1,
+                awm_single_step_rejected=7,
+                awm_all_single_step_batches=1,
+                awm_none_batches=0,
+            )
+            assert not bank.pending and not bank.entries
+            assert usage.actual_writes == usage.embedding_calls == 0
+            assert bank.checkpoint(last, usage)["awm_candidate"] is None
+    assert service.call_count == 2  # truncated, then stop; the receipt replay is free
+    # Old v4 receipts have no counters. Never infer NONE from an empty list.
+    path = tmp_path / "workflows/000170.json"
+    old = json.loads(path.read_bytes())
+    del old["metrics"]
+    path.write_text(json.dumps(old))
+    with closing(AWM(None, "local", tmp_path)) as bank:
+        for item in saved:
+            bank.restore(item.copy())
+        assert bank.update(last, usage=MemoryUsage()) is None
+        assert not bank.pending and service.call_count == 2
+
+    valid = "## compare\nCompare two counts\nquery\nsubtract"
+    assert parse_workflows(text + "\n" + valid, metrics=metrics) == [valid]
+    assert metrics["awm_single_step_rejected"] == 7 and not metrics["awm_all_single_step_batches"]
+    assert parse_workflows("NONE", metrics=metrics) == []
+    assert metrics["awm_none_batches"] == 1 and not metrics["awm_single_step_rejected"]
 
 
 def test_resume_after_embedding_failure(tmp_path, service, monkeypatch):
@@ -236,6 +298,7 @@ def test_resume_after_embedding_failure(tmp_path, service, monkeypatch):
     cost = json.loads((root / "cost.json").read_text())["total"]
     assert cost["memory_llm_tokens"] == 125 and cost["embedding_tokens"] == 14
     assert cost["actual_writes"] == 1 and cost["update_calls"] == 6
+    assert cost["awm_batches_observed"] == 1 and cost["awm_none_batches"] == 0
     assert cost["search_calls"] == 5
     from agentmemorybench.memories.runtime import StreamContext
     from agentmemorybench.snapshots import snapshot_view

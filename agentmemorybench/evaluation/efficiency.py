@@ -6,6 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from ..memories.ace.memory import RECOVERY_FIELDS
+from ..memories.awm.memory import METRICS as AWM_FIELDS
 from ..memories.base import MemoryUsage
 
 
@@ -161,8 +162,11 @@ def summarize(records: list[dict]) -> dict:
 
     def group(rows):
         totals = {
-            # Pre-recovery ACE events never sent a penalized retry.
-            key: _total(row["cost"].get(key, 0 if key in RECOVERY_FIELDS else None) for row in rows)
+            # AWM counters describe only batches with parser telemetry.
+            key: _total(
+                row["cost"].get(key, 0 if key in RECOVERY_FIELDS or key in AWM_FIELDS else None)
+                for row in rows
+            )
             for key in dict.fromkeys(key for row in rows for key in row["cost"])
         }
         return {

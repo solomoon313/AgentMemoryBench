@@ -18,6 +18,12 @@ from ..retrieval import RetrievalMemory, history_text
 MODEL = MEMORY.get("model", "Qwen/Qwen3-14B")
 PROTOCOL = "online-workflows-unified-v4"
 BATCH_SIZE = 5
+METRICS = (
+    "awm_batches_observed",
+    "awm_single_step_rejected",
+    "awm_all_single_step_batches",
+    "awm_none_batches",
+)
 UPSTREAM = Path(__file__).with_name("upstream")
 # Preserve the Mind2Web example verbatim. See upstream/SOURCE.md for adaptations.
 INSTRUCTION = (
@@ -58,20 +64,35 @@ def candidate(event: MemoryEvent):
     return dict(position=event.position, text=text)
 
 
-def parse_workflows(text: str) -> list[str]:
+def parse_workflows(text: str, *, metrics=None) -> list[str]:
+    if metrics is not None:
+        metrics.update(dict.fromkeys(METRICS, 0))
+        metrics["awm_batches_observed"] = 1
     if text.strip() == "NONE":
+        if metrics is not None:
+            metrics["awm_none_batches"] = 1
         return []
     blocks = []
-    for block in re.split(r"(?m)^##[ \t]+", text)[1:]:
+    prefix, *sections = re.split(r"(?m)^##[ \t]+", text)
+    rejected = 0
+    for block in sections:
         lines = [s.strip() for s in block.splitlines() if s.strip() and s.strip() != "```"]
-        if len(lines) >= 4 and lines[1].casefold() not in EXAMPLE_DESCRIPTIONS:
+        if len(lines) < 3 or lines[1].casefold() in EXAMPLE_DESCRIPTIONS:
+            continue
+        if len(lines) >= 4:
             blocks.append("## " + "\n".join(lines))
-    if not blocks:
+        elif block.splitlines()[0].strip() and not any(s.startswith("#") for s in lines):
+            rejected += 1
+    # Only a whole reply of one-step sections can close a batch without NONE.
+    if not blocks and (not rejected or rejected != len(sections) or prefix.strip()):
         raise RuntimeError("AWM expected Markdown workflows or NONE")
+    if metrics is not None:
+        metrics["awm_single_step_rejected"] = rejected
+        metrics["awm_all_single_step_batches"] = int(not blocks)
     return blocks
 
 
-def induce(client, batch, usage, slots=None):
+def induce(client, batch, usage, slots=None, *, metrics=None):
     from openai import APIStatusError
 
     examples = "\n\n".join(f"Event #{i}: {t['text']}" for i, t in enumerate(batch, 1))
@@ -89,7 +110,10 @@ def induce(client, batch, usage, slots=None):
             raise
     u = result.usage
     usage.add_llm(u.prompt_tokens if u else None, u.completion_tokens if u else None)
-    return parse_workflows(result.choices[0].message.content or "")
+    choice = result.choices[0]
+    if choice.finish_reason != "stop":
+        raise RuntimeError(f"AWM incomplete response: finish_reason={choice.finish_reason}")
+    return parse_workflows(choice.message.content or "", metrics=metrics)
 
 
 class AWM(RetrievalMemory):
@@ -151,9 +175,11 @@ class AWM(RetrievalMemory):
                 usage.llm_output_tokens = saved["output_tokens"]
             blocks = saved["workflows"]
         else:
-            blocks = induce(self.client, batch, usage, self.slots)
+            metrics = {}
+            blocks = induce(self.client, batch, usage, self.slots, metrics=metrics)
             saved = dict(
                 protocol=PROTOCOL,
+                metrics=metrics,
                 positions=positions,
                 workflows=blocks,
                 calls=usage.llm_calls,
@@ -178,3 +204,4 @@ class AWM(RetrievalMemory):
                 )
         self.pending.clear()
         usage.actual_writes = len(fresh)
+        return saved.get("metrics")

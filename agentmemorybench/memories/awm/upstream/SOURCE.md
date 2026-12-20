@@ -30,5 +30,14 @@ batch, not a verified subset of supporting events.
 
 A short tail stays pending. A completed batch closes even when it produces
 NONE. Published workflows become searchable starting with the next event.
+Stage 1 recovery keeps v4 plans, prompts, and receipts. On a normal stop,
+a response consisting entirely of single-step sections (title, description,
+one step) now closes the batch with zero writes. Mixed responses keep the
+multi-step workflows. Empty replies, incomplete generations and unparseable
+responses still fail. The counters awm_single_step_rejected (sections),
+awm_all_single_step_batches and awm_none_batches cover only newly instrumented
+batches (awm_batches_observed). Older receipts remain unclassified. Record
+the recovery commit and cutover position for comparisons across runs.
+
 Use a new output directory for v4 because v3 checkpoints encode a different
 grouping and prompt.
