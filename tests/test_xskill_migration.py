@@ -8,13 +8,13 @@ from scripts.migrate_xskill import OLD, PROTOCOL, migrate_run, read
 
 
 @pytest.mark.parametrize("hit,keep", [(None, 8), (0, 0), (5, 4), (7, 7)])
-def test_reuse_before_first_budget_hit(tmp_path, hit, keep):
+def test_reuse_before_first_external_body(tmp_path, hit, keep):
     old, new = tmp_path / "old", tmp_path / "new"
     ck = old / "checkpoints"
     ck.mkdir(parents=True)
     store = old / "xskill"
     store.mkdir()
-    limits = dict(split=20, cluster=20, edit=64)
+    limits = dict(split=32, cluster=20, edit=64)
     spec = dict(
         memory="xskill",
         task="alfworld",
@@ -33,13 +33,11 @@ def test_reuse_before_first_budget_hit(tmp_path, hit, keep):
         if i == 8:
             break
         (ck / f"{i:06}.done.json").write_text(json.dumps(item))
-        row = dict(stage="split", call=1, requested=1, final=False, limit=20)
-        if i == hit:
-            (store / f"traj_{i:06}.1.calls.jsonl").write_text(json.dumps(dict(row, requested=20)))
-        (store / f"traj_{i:06}.2.calls.jsonl").write_text(json.dumps(row))
-        (store / f"traj_{i:06}.update.json").write_text(
-            json.dumps(dict(metrics=dict(split_calls=1)))
-        )
+        # A skill first published during this event still counts as external here.
+        name = "update-config" if i == hit else "learned"
+        calls = [dict(name=name, body_seen=i > 0 or i == hit)]
+        (store / f"traj_{i:06}.json").write_text(json.dumps(dict(skill_calls=calls)))
+        (store / f"traj_{i:06}.update.json").write_text(json.dumps(dict(published=[name])))
         with ZipFile(old / slot("xskill", i + 1), "w") as z:
             z.writestr("completed", str(i + 1))
         snapshots.record(item)

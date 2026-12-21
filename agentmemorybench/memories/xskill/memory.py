@@ -18,7 +18,7 @@ from ..base import MemoryEvent, MemoryUsage
 from .trajectory import convert, recover_from_proxy
 
 REVISION = "4cc4bf1f6ab8a132ee4114215588621a4278280c"
-PROTOCOL = "xskill-native-online-v10"
+PROTOCOL = "xskill-native-online-v11"
 LIMITS = {"split": 32, "cluster": 20, "edit": 64}
 UPDATE_TIMEOUT = 1800
 OUTPUT_LIMIT = 4096
@@ -100,7 +100,8 @@ class XSkill:
             raw = recover_from_proxy(
                 event.native_log.with_suffix(".json"), event.messages[0]["content"]
             )
-        md, meta = convert(raw, reward=event.feedback)
+        published = {p.name for p in self.skills_dir.iterdir() if (p / "SKILL.md").is_file()}
+        md, meta = convert(raw, reward=event.feedback, published=published)
         meta["source"] = source
         if not meta.get("query"):
             raise ValueError("XSkill trajectory has no user request")

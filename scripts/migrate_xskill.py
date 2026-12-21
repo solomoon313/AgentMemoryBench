@@ -1,4 +1,4 @@
-"""Copy only audited v9 prefixes into a plan-only v10 Stage 1. Never edit v9."""
+"""Copy only audited v10 prefixes into a plan-only v11 Stage 1. Never edit v10."""
 
 import json
 import shutil
@@ -11,7 +11,7 @@ from zipfile import ZipFile
 from agentmemorybench.memories.xskill.memory import PROTOCOL, LIMITS
 from agentmemorybench.snapshots import Snapshots, digest, slot
 
-OLD = "xskill-native-online-v9"
+OLD = "xskill-native-online-v10"
 
 
 def read(path):
@@ -19,26 +19,15 @@ def read(path):
 
 
 def audit(run, count):
-    logs = defaultdict(list)
-    for path in (run / "xskill").glob("traj_*.calls.jsonl"):
-        logs[int(path.name[5:11])].append(path)
+    # Compare against the catalog visible BEFORE this event, never the final catalog.
+    published = set()
     for i in range(count):
-        receipt = run / "xskill" / f"traj_{i:06}.update.json"
-        if not receipt.is_file() or not logs[i]:
-            return i, "missing receipt or calls"
-        calls = read(receipt)["metrics"]["split_calls"]
-        for path in sorted(logs[i]):
-            try:
-                rows = [json.loads(line) for line in path.read_text().splitlines() if line]
-            except json.JSONDecodeError:
-                return i, "incomplete split log"
-            split = [r for r in rows if r["stage"] == "split"]
-            if not split or any(r["limit"] != 20 or r["call"] != k for k, r in enumerate(split, 1)):
-                return i, "incomplete split log"
-            if any(r["final"] or max(r["requested"], r["call"]) >= 20 for r in split):
-                return i, "split reached 20"
-        if calls != len(split):
-            return i, "receipt mismatch"
+        prefix = run / "xskill" / f"traj_{i:06}"
+        meta = read(prefix.with_suffix(".json"))
+        for call in meta["skill_calls"]:
+            if call["body_seen"] and call["name"] not in published:
+                return i, f"external skill body: {call['name']}"
+        published.update(read(prefix.with_suffix(".update.json"))["published"])
     return count, "clean"
 
 
@@ -49,9 +38,9 @@ def migrate_run(old, new):
     spec = read(old / "manifest.json")
     options = spec["xskill"]
     if options["protocol"] != OLD or any(
-        options[key] != dict(LIMITS, split=20) for key in ("tool_call_limit", "llm_call_limit")
+        options[key] != LIMITS for key in ("tool_call_limit", "llm_call_limit")
     ):
-        raise ValueError(f"Unexpected v9 settings: {old}")
+        raise ValueError(f"Unexpected v10 settings: {old}")
     checkpoints = old / "checkpoints"
     files = defaultdict(list)
     for p in checkpoints.glob("*.json"):
@@ -142,8 +131,8 @@ def migrate_run(old, new):
 
 
 def main(base):
-    old = base / "xskill-v9/stage1"
-    new = base / "xskill-v10/stage1"
+    old = base / "xskill-v10/stage1"
+    new = base / "xskill-v11/stage1"
     marker = new / "migration.json"
     if marker.exists():
         print("Already audited", marker)
@@ -156,7 +145,7 @@ def main(base):
         or settings != dest["settings"]
         or source["streams"] != dest["streams"]
     ):
-        raise ValueError("Stage 1 settings or streams differ beyond the budget change")
+        raise ValueError("Stage 1 settings or streams differ beyond the learning view")
     jobs = []
     for slug in source["streams"]:
         for name in ("manifest.json", "questions.jsonl"):
@@ -167,7 +156,7 @@ def main(base):
         if (old / run / "manifest.json").is_file():
             jobs.append((old / run, new / run))
     if not jobs:
-        raise ValueError("No v9 runs to audit")
+        raise ValueError("No v10 runs to audit")
     shutil.copyfile(old / "protocol.json", new / "protocol.json")
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(lambda pair: migrate_run(*pair), jobs))

@@ -255,6 +255,7 @@ def test_online_evolution(tmp_path, monkeypatch):
             MemoryEvent(1, "dbbench-std", "execution", [], 1, native_log=raw), usage=MemoryUsage()
         )
         assert first["skills_published"] == 1
+        assert "VIOLET-73" not in (bank.store / "traj_000001.md").read_text(encoding="utf8")
         assert first["split_calls"] == 24 and first["split_forced_finals"] == 0
         assert first["cluster_missing_skill_reads"] == 1
         assert first["skill_available_targets"] == first["skill_invocations"] == 0
@@ -286,6 +287,7 @@ def test_online_evolution(tmp_path, monkeypatch):
         final = bank.update(MemoryEvent(2, "locomo", "qa", [], 0, native_log=raw), usage=usage)
         assert final["skill_available_targets"] == final["skill_invoked_targets"] == 1
         assert final["skill_loaded_targets"] == final["skill_loads"] == 1
+        assert "VIOLET-73" in (bank.store / "traj_000002.md").read_text(encoding="utf8")
         for phase in ("split", "cluster", "edit"):
             assert final[f"{phase}_elapsed_s"] > 0
             assert final[f"{phase}_tokens"] == 13 * final[f"{phase}_calls"]

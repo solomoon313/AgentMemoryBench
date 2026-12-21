@@ -69,8 +69,14 @@ def recover_from_proxy(path: Path, request: str) -> str:
     return "\n".join(map(json.dumps, events))
 
 
-def convert(raw: str, *, view: str = "online", reward: float | None = None):
-    """Online uses C with a single first query. A/B/C/D preserve the pilot."""
+def convert(
+    raw: str,
+    *,
+    view: str = "online",
+    reward: float | None = None,
+    published: set[str] | None = None,
+):
+    """Filter only the learning copy. Without a catalog, preserve the full trace."""
     if view not in ("online", "A", "B", "C", "D"):
         raise ValueError(view)
     events = (json.loads(line) for line in raw.split("\n") if line.strip())
@@ -83,12 +89,19 @@ def convert(raw: str, *, view: str = "online", reward: float | None = None):
         if event.get("isMeta") and source in skills and view != "B":
             if view in ("C", "online"):
                 result = receipts[source]
+                skills[source]["body_seen"] = True
+                if (
+                    view == "online"
+                    and published is not None
+                    and skills[source]["name"] not in published
+                ):
+                    skills[source]["body_filtered"] = True
+                    continue
                 if isinstance(content, str):
                     content = [dict(type="text", text=content)]
                 if isinstance(result["content"], str):
                     result["content"] = [dict(type="text", text=result["content"])]
                 result["content"].extend(content)
-                skills[source]["body_seen"] = True
             continue
         if not isinstance(content, list):
             kept.append(event)

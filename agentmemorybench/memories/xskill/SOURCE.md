@@ -11,10 +11,14 @@ heading and the agents' own context budgets are unchanged.
 ## Default online view
 
 `convert(raw, reward=...)` keeps each actual user turn once and retains the
-first query in metadata. It associates a Skill body with its tool receipt
-using `sourceToolUseID`. Tool output headings are indented in Markdown so
-TaskAgent cannot mistake embedded examples for user turns. The sidecar
-retains the original text. Its `skill_calls` records each invocation and
+first query in metadata. In v11 the runner passes the pre-event catalog.
+For names in that catalog it associates a Skill body with its tool receipt
+using `sourceToolUseID`. For other names it keeps the call and receipt
+but omits the instruction body from the learning Markdown and tool output
+metadata. The audit keeps `body_seen` and marks `body_filtered`. Raw agent
+logs, tool permissions, and task scoring are unchanged. Tool output headings
+are indented so TaskAgent cannot mistake embedded examples for user turns.
+The sidecar's `skill_calls` records each invocation and
 `used_skills` lists distinct names with a successful receipt and observed
 body. These are episode-level audit fields, separate from the agent's
 per-atom self-report. They do not establish whether the advice was followed.
@@ -77,13 +81,12 @@ the task-solving Claude process. A memory slot covers a serial learning pass
 with a 1,800-second subprocess timeout. This includes all three learning
 phases. The request timeout and 4,096-token output budget are
 unchanged. Failed updates roll back to the previous snapshot.
-For the v9 transition, scripts/migrate_xskill.py audits all available attempts
-for each committed event. An incomplete audit or a split reaching 20 ends
-eligibility for reuse. Restore the latest earlier rolling or archived state,
-retain the original answer at that boundary if available, and run subsequent
-updates under v10. The v9 directory stays intact. Per-stream reuse.json and
-the batch migration.json identify inherited measurements and rollback points.
-These are audited prefixes, not fresh v10 measurements.
+For v10 to v11, scripts/migrate_xskill.py reconstructs the pre-event catalog
+from earlier publication receipts. The first external body ends reuse eligibility.
+Restore the latest safe snapshot and retain the answer at its boundary if available.
+The v10 directory stays intact. Each reuse.json and the batch migration.json
+identify inherited results and rollback points. The prior v9 to v10 budget
+audit remains available at commit c163534.
 Successful updates save the skill repositories, candidates, atoms and
 trajectories before writing the event receipt. A receipt can recover an
 update that finished before AMB saved the corresponding done checkpoint.

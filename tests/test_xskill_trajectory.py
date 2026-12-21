@@ -20,6 +20,30 @@ def test_online_first_query_and_skill():
     assert repeated.count(meta["query"]) == 2
 
 
+def test_filter_external_skill_body_only():
+    full, audit = convert(RAW)
+    assert convert(RAW, published={"sql-extrema"}) == (full, audit)
+    md, meta = convert(RAW, published=set())
+    assert "VIOLET-73" not in md and "VIOLET-73" not in json.dumps(meta)
+    assert "Launching skill: sql-extrema" in md
+    assert meta["skill_calls"] == [dict(audit["skill_calls"][0], body_filtered=True)]
+    assert meta["used_skills"] == audit["used_skills"]
+
+
+def test_external_body_does_not_hide_published_skill():
+    extra = [
+        line.replace("tool_0", "tool_extra")
+        .replace("sql-extrema", "update-config")
+        .replace("VIOLET-73", "EXTERNAL-99")
+        for line in RAW.splitlines()
+        if "tool_0" in line
+    ]
+    md, meta = convert(RAW + "\n" + "\n".join(extra), published={"sql-extrema"})
+    assert "VIOLET-73" in md and "EXTERNAL-99" not in md
+    assert "Launching skill: update-config" in md
+    assert [c.get("body_filtered", False) for c in meta["skill_calls"]] == [False, True]
+
+
 def test_online_skill_receipts():
     events = [json.loads(line) for line in RAW.splitlines()]
     for ident, name, error in [("bad", "denied", True), ("other", "unused", False)]:

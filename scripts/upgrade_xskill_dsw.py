@@ -1,4 +1,4 @@
-"""Run on machine A from a separate v10 checkout. Leaves the v9 runs intact."""
+"""Run on machine A from a separate v11 checkout. Leaves the v10 runs intact."""
 
 import fcntl
 import getpass
@@ -16,18 +16,17 @@ REPO = Path(__file__).resolve().parents[1]
 WATCH = Path("/mnt/workspace/AMB-auto-stage2")
 OPS = Path(monitor.__file__)
 BASE = monitor.RUNS
-DEST = BASE / "xskill-v10"
+DEST = BASE / "xskill-v11"
 
 
 def controls():
     for file, changes in [
-        (OPS, {"xskill-v9": "xskill-v10"}),
+        (OPS, {"xskill-v10": "xskill-v11"}),
         (
             WATCH / "prepare_stage2.py",
             {
-                "xskill-v9": "xskill-v10",
-                '"xskill": WORKSPACE / "AMB-XSkill-v9/repo"': f'"xskill": Path("{REPO}")',
-                '"ace": WORKSPACE / "AMB-128k"': f'"ace": Path("{REPO}")',
+                "xskill-v10": "xskill-v11",
+                '"xskill": Path("/mnt/workspace/AMB-XSkill-v10-c163534")': f'"xskill": Path("{REPO}")',
             },
         ),
     ]:
@@ -39,7 +38,7 @@ def controls():
             updated = updated.replace(old, new)
         compile(updated, str(file), "exec")
         if text != updated:
-            (monitor.STATE / (file.name + ".before-v10")).write_text(text)
+            (monitor.STATE / (file.name + ".before-v11")).write_text(text)
             yield file, updated
 
 
@@ -53,7 +52,7 @@ def main():
         AMB_MEMORY_URL="http://10.10.0.28:18084/v1",
         AMB_JUDGE_URL="http://10.10.0.28:18083/v1",
     )
-    for name in (".venv", ".venv-ace", ".venv-xskill"):
+    for name in (".venv", ".venv-xskill"):
         if not Path(name).is_symlink() and not Path(name).exists():
             Path(name).symlink_to(Path("/mnt/workspace/AgentMemoryBench") / name)
     if sys.argv[1:] == ["apply"]:
@@ -86,14 +85,12 @@ def main():
     if sys.argv[1:]:
         raise SystemExit("Run without arguments")
     monitor.STATE.mkdir(exist_ok=True, parents=True)
-    if monitor.active("upgrade-v10") or monitor.active("stage1-xskill"):
+    if monitor.active("upgrade-v11") or monitor.active("stage1-xskill"):
         raise SystemExit("Migration or XSkill is running")
     list(controls())
-    if not (BASE / "ace/stage1/batch.json").exists():
-        raise SystemExit("Missing ACE Stage 1")
     for stage in ("stage1", "stage2"):
         source = (
-            BASE / "xskill-v9" / stage
+            BASE / "xskill-v10" / stage
             if stage == "stage1"
             else monitor.ROOT / "stage2-plans" / stage
         )
@@ -113,10 +110,9 @@ def main():
             check=True,
         )
     expected = {f"balanced-5/seed-{s}/locomo-{h}" for s in (1, 2, 3) for h in (2, 6)}
-    for root in (DEST, BASE / "ace"):
-        batch = json.loads((root / "stage2/batch.json").read_bytes())
-        if len(batch["streams"]) != 6 or set(batch["streams"]) != expected:
-            raise SystemExit(f"Unexpected Stage 2 plans: {root}")
+    batch = json.loads((DEST / "stage2/batch.json").read_bytes())
+    if len(batch["streams"]) != 6 or set(batch["streams"]) != expected:
+        raise SystemExit(f"Unexpected Stage 2 plans: {DEST}")
     key = getpass.getpass("Machine B vLLM key: ").strip()
     if not key:
         raise SystemExit("Missing key")
@@ -131,10 +127,9 @@ def main():
     os.environ.update(AMB_MEMORY_API_KEY=key, AMB_JUDGE_API_KEY=key)
     with (monitor.STATE / "control.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        monitor.launch("stage1", ["ace"])
-        if not monitor.active("upgrade-v10"):
+        if not monitor.active("upgrade-v11"):
             monitor.spawn(
-                "upgrade-v10", [sys.executable, "-B", "-u", __file__, "apply"], dict(os.environ)
+                "upgrade-v11", [sys.executable, "-B", "-u", __file__, "apply"], dict(os.environ)
             )
 
 
