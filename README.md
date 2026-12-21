@@ -160,6 +160,16 @@ bash scripts/run.sh stage2 --memory none --plan-only
 | `stage1` | Histories 6 and 2 paired separately with each of five domains | 1, 2, 3 | 30 | 2,985 + 2,985 |
 | `stage2` | Histories 0–9, each with five domains mixed using balanced-5 | 1, 2, 3 | 30 | 2,565 + 2,565 |
 
+For the E4-A controls, run `bash scripts/run.sh single --memory mem0` or
+`bash scripts/run.sh single --memory awm`. Add `--plan-only` to prepare without inference.
+The source defaults to the method's frozen Stage 1 directory. Use `--plans-from`
+to specify it explicitly. Each method starts fresh under `single/`. The 30
+execution streams retain each original domain, seed and history's task IDs
+and order, including overlaps between streams. The six dialogue streams
+retain sessions and QA once per history and seed. `source_positions` maps
+each event to its mixed position. Compare the same targets within each
+condition. The pooled score mixes unequal QA and execution counts.
+
 The two stages use separate output directories. Stage 2 draws independently
 for each history. Earlier `controlled` and `ms-all` suites remain available
 for reproducing previous runs, with their original sampling rules.

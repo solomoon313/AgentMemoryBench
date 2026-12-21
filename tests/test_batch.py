@@ -58,6 +58,68 @@ def test_freeze_once(tmp_path, monkeypatch, suite, streams, targets):
         batch.main()
 
 
+@pytest.mark.skipif(not PUBLIC.exists(), reason="Run scripts/setup_judge.sh")
+def test_single_from_stage1(tmp_path, monkeypatch):
+    indices = Mock(side_effect=[list(range(n)) for n in (300, 144, 150, 109, 200)])
+    monkeypatch.setattr(batch.Controller, "get_indices", indices)
+    args = ["--output", str(tmp_path), "--plan-only"]
+    monkeypatch.setattr(sys, "argv", ["batch", "stage1", *args])
+    batch.main()
+    source = tmp_path / "stage1"
+    original = (source / "batch.json").read_bytes()
+    sys.argv = ["batch", "single", *args, "--plans-from", str(source)]
+    batch.main()
+    batch.main()
+    assert indices.call_count == 5 and (source / "batch.json").read_bytes() == original
+    root = tmp_path / "single"
+    streams = json.loads((root / "batch.json").read_bytes())["streams"]
+    assert len(set(streams)) == len(streams) == 36
+    from collections import Counter
+
+    counts = Counter(
+        e["kind"]
+        for name in streams
+        for e in json.loads((root / "plans" / name / "manifest.json").read_bytes())["events"]
+    )
+    assert counts == Counter(session=189, qa=597, execution=2985)
+    for slug in json.loads(original)["streams"]:
+        src = source / "plans" / slug
+        events = json.loads((src / "manifest.json").read_bytes())["events"]
+        for dialogue in (False, True):
+            name = "locomo/" + slug.split("/", 1)[1] if dialogue else slug
+            assert name in streams
+            dst = root / "plans" / name
+            plan = json.loads((dst / "manifest.json").read_bytes())
+            positions = [i for i, e in enumerate(events) if (e["kind"] != "execution") == dialogue]
+            assert plan["source_positions"] == positions
+            assert plan["events"] == [events[i] for i in positions]
+            assert (dst / "questions.jsonl").read_bytes() == (
+                (src / "questions.jsonl").read_bytes() if dialogue else b""
+            )
+    (src / "questions.jsonl").write_bytes(b"mismatch")
+    with pytest.raises(ValueError, match="differs across domains"):
+        batch.freeze_single(tmp_path / "bad", source, json.loads(original)["streams"], [1, 2, 3])
+
+
+def test_single_report_missing_kind(tmp_path):
+    for kind in ("execution", "qa"):
+        path = tmp_path / "runs" / kind
+        path.mkdir(parents=True)
+        cost = dict(
+            by_kind={kind: dict(count=2)},
+            qa_correct=int(kind == "qa"),
+            execution_successes=int(kind == "execution"),
+            wall_elapsed_s=1,
+            total=dict(actual_writes=0, action_count=0, update_excl_snapshot_s=0),
+        )
+        (path / "cost.json").write_text(json.dumps(cost))
+    batch.report(tmp_path, ["execution", "qa"])
+    with (tmp_path / "summary.csv").open() as f:
+        execution, qa = csv.DictReader(f)
+    assert execution["qa_accuracy"] == qa["success_rate"] == ""
+    assert execution["success_rate"] == qa["qa_accuracy"] == "0.5"
+
+
 def test_retry_pending_grading_and_rebuild_logs(tmp_path, monkeypatch):
     slug = "db/seed-1/locomo-6"
     plan = tmp_path / "plans" / slug

@@ -252,6 +252,52 @@ def run_parallel(
         return [result.get() for result in results]
 
 
+def freeze_single(root, source, streams, seeds):
+    """Project frozen Stage 1 events, preserving source positions and task order."""
+    expected = {f"{d}/seed-{s}/locomo-{h}" for d in DOMAINS for s in seeds for h in (2, 6)}
+    if set(streams) != expected or len(streams) != len(expected):
+        raise ValueError("Single requires the five Stage 1 domains for histories 2 and 6")
+    dialogues = {}
+    execution = []
+    for slug in streams:
+        src = source / "plans" / slug
+        plan = json.loads((src / "manifest.json").read_bytes())
+        domain, seed, history = slug.split("/")
+        if slug != f"{plan['task']}/seed-{plan['seed']}/locomo-{plan['history']}":
+            raise ValueError(f"Stage 1 manifest mismatch: {slug}")
+        events = plan["events"]
+        positions = [i for i, e in enumerate(events) if e["kind"] == "execution"]
+        if any(events[i]["task"] != TASKS[domain] for i in positions):
+            raise ValueError(f"Wrong execution domain in {slug}")
+        turns = [i for i, e in enumerate(events) if e["kind"] in ("session", "qa")]
+        conversation = [events[i] for i in turns]
+        if len(positions) + len(turns) != len(events) or len(positions) != sum(
+            e["kind"] == "qa" for e in conversation
+        ):
+            raise ValueError(f"Unbalanced Stage 1 plan: {slug}")
+        refs = (src / "questions.jsonl").read_bytes()
+        common = f"locomo/{seed}/{history}"
+        if common in dialogues:
+            if dialogues[common] != (conversation, refs, turns):
+                raise ValueError(f"Dialogue or source order differs across domains: {slug}")
+        else:
+            dialogues[common] = (conversation, refs, turns)
+            dest = root / "plans" / common
+            dest.mkdir(parents=True, exist_ok=True)
+            meta = dict(plan, task="locomo", events=conversation, source_positions=turns)
+            (dest / "manifest.json").write_text(
+                json.dumps(meta, ensure_ascii=False), encoding="utf8"
+            )
+            (dest / "questions.jsonl").write_bytes(refs)
+        dest = root / "plans" / slug
+        dest.mkdir(parents=True, exist_ok=True)
+        meta = dict(plan, events=[events[i] for i in positions], source_positions=positions)
+        (dest / "manifest.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf8")
+        (dest / "questions.jsonl").write_bytes(b"")
+        execution.append(slug)
+    return [*dialogues, *execution]
+
+
 def prepare_batch(args, seeds, parser):
     root = args.output / args.suite
     index = root / "batch.json"
@@ -290,20 +336,26 @@ def prepare_batch(args, seeds, parser):
             args.plans_from = Path(batch["plans_from"])
     else:
         batch = dict(settings=settings)
+        if args.suite == "single" and not args.plans_from:
+            parser.error("Single requires --plans-from pointing to a frozen Stage 1 batch")
         if args.plans_from:
             source = json.loads((args.plans_from / "batch.json").read_text(encoding="utf-8"))
-            if any(source["settings"][k] != settings[k] for k in ("suite", "seeds")):
-                parser.error("Source plans must have the same suite and seeds")
+            suite = "stage1" if args.suite == "single" else args.suite
+            if source["settings"]["suite"] != suite or source["settings"]["seeds"] != seeds:
+                parser.error(f"Source plans must match {suite} and seeds")
             for key in ("model", "effort", "judge_model", "memory_tokens"):
                 if key in settings and source["settings"].get(key, settings[key]) != settings[key]:
                     parser.error(f"Source batch differs in {key}")
             batch["plans_from"] = str(args.plans_from.resolve())
             streams = source["streams"]
-            for slug in streams:
-                dest = root / "plans" / slug
-                dest.mkdir(parents=True, exist_ok=True)
-                for name in ("manifest.json", "questions.jsonl"):
-                    shutil.copyfile(args.plans_from / "plans" / slug / name, dest / name)
+            if args.suite == "single":
+                streams = freeze_single(root, args.plans_from, streams, seeds)
+            else:
+                for slug in streams:
+                    dest = root / "plans" / slug
+                    dest.mkdir(parents=True, exist_ok=True)
+                    for name in ("manifest.json", "questions.jsonl"):
+                        shutil.copyfile(args.plans_from / "plans" / slug / name, dest / name)
         else:
             streams = freeze(root, args.suite, seeds, Controller(args.url), args.data)
         index.write_text(json.dumps(dict(batch, streams=streams), indent=2), encoding="utf-8")
@@ -334,6 +386,13 @@ def freeze_methods(root, jobs, args):
         )
         for m in args.memory
     }
+    if root.name == "single":
+        source_methods = args.plans_from / "methods.json"
+        if source_methods.exists():
+            prior = json.loads(source_methods.read_bytes())
+            for method in expected.keys() & prior.keys():
+                if expected[method] != prior[method]:
+                    raise ValueError(f"Single {method} differs from Stage 1 settings")
     if path.exists():
         if json.loads(path.read_text(encoding="utf8")) != expected:
             raise ValueError(
@@ -355,7 +414,9 @@ def freeze_methods(root, jobs, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("suite", choices=["smoke", "stage1", "stage2", "controlled", "ms-all"])
+    parser.add_argument(
+        "suite", choices=["smoke", "stage1", "stage2", "single", "controlled", "ms-all"]
+    )
     parser.add_argument("--output", type=Path, default=Path("outputs/b0"))
     parser.add_argument("--model", default="Qwen/Qwen3.8-27B")
     parser.add_argument("--url", default=DEFAULT_URL)

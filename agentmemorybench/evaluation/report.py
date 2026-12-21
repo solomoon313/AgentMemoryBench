@@ -54,8 +54,8 @@ def report(root: Path, streams: list[str]):
             rows.append(dict(stream=slug, status="incomplete"))
             continue
         cost = json.loads(path.read_text(encoding="utf-8"))
-        qa = cost["by_kind"]["qa"]["count"]
-        execution = cost["by_kind"]["execution"]["count"]
+        qa = cost["by_kind"].get("qa", {}).get("count", 0)
+        execution = cost["by_kind"].get("execution", {}).get("count", 0)
         total = memory_metrics(cost["total"])
         rows.append(
             dict(
@@ -63,10 +63,10 @@ def report(root: Path, streams: list[str]):
                 status="complete",
                 qa=qa,
                 qa_correct=cost["qa_correct"],
-                qa_accuracy=cost["qa_correct"] / qa,
+                qa_accuracy=cost["qa_correct"] / qa if qa else None,
                 execution=execution,
                 successes=cost["execution_successes"],
-                success_rate=cost["execution_successes"] / execution,
+                success_rate=cost["execution_successes"] / execution if execution else None,
                 **{k: total.get(k) for k in metrics},
                 **reported_coverage(cost, qa + execution),
                 truncation_rate=cost.get("truncation_rate", 0),

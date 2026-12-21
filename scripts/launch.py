@@ -17,7 +17,7 @@ from scripts.service_config import load_services
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("suite", choices=["check", "smoke", "stage1", "stage2"])
+    parser.add_argument("suite", choices=["check", "smoke", "stage1", "stage2", "single"])
     parser.add_argument("--config", type=Path, default=Path("configs/qwen38-27b.toml"))
     parser.add_argument("--services", type=Path, default=Path("configs/services.toml"))
     parser.add_argument("--memory", required=True, choices=METHODS)
@@ -75,6 +75,8 @@ def main():
     else:
         dest = root / "baselines" / args.memory
     plans = args.plans_from
+    if args.suite == "single" and not plans:
+        plans = dest / "stage1"
     if (
         not plans
         and method.role
