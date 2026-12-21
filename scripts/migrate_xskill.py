@@ -8,10 +8,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from zipfile import ZipFile
 
-from agentmemorybench.memories.xskill.memory import PROTOCOL, LIMITS
+from agentmemorybench.memories.xskill.memory import LIMITS
 from agentmemorybench.snapshots import Snapshots, digest, slot
 
 OLD = "xskill-native-online-v10"
+PROTOCOL = "xskill-native-online-v11"
 
 
 def read(path):

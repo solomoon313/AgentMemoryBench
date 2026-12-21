@@ -506,7 +506,7 @@ def test_native_skills(tmp_path, monkeypatch, persist):
     def cli(command, *, cwd, input, **kwargs):
         assert "--bare" not in command and "--disable-slash-commands" not in command
         assert command[command.index("--tools") + 1] == "Skill"
-        assert command[command.index("--allowedTools") + 1] == "Skill"
+        assert command[command.index("--allowedTools") + 1] == "Skill(unused),Skill(used)"
         assert "--no-session-persistence" not in command
         projects = Path(kwargs["env"]["CLAUDE_CONFIG_DIR"]) / "projects" / "test"
         projects.mkdir(parents=True)

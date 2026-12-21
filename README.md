@@ -507,13 +507,16 @@ model call.
 
 ### B6 online XSkill
 
-Protocol v11 retains the last-boundary stop and English skill descriptions.
+Protocol v12 filters Claude Code 2.1.143 skill reminders at the Messages
+relay and grants Skill permissions only for names published by this stream.
+Run `python -m scripts.checks.check_skill_catalog /path/to/claude` to verify
+the installed CLI against a loopback mock before dispatch.
 Only skills published by this stream before the event contribute their
 instruction bodies to learning. External Skill calls and receipts stay in
 the learning trace. The original agent-visible messages remain unchanged.
 When the cluster agent reads a nonexistent skill, the tool lists the available
 folders and explains how to create a skill and record an assignment.
-The configured launcher defaults to `xskill-v11/` to keep v10 checkpoints
+The configured launcher defaults to `xskill-v12/` to keep previous checkpoints
 separate. Reuse the original plans. Split allows 32 and cluster allows 20 tool requests or model calls
 per agent run. Editing allows 64 of each so a full candidate batch leaves
 room to write and commit. Once either limit is reached, the next completion

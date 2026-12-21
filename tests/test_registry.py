@@ -29,7 +29,7 @@ def test_local_memory_key(monkeypatch, role):
 
 def test_xskill_learning_budget(tmp_path):
     options = settings_for("xskill", None, 16384, "local")["xskill"]
-    assert options["protocol"] == "xskill-native-online-v11"
+    assert options["protocol"] == "xskill-native-online-v12"
     assert (
         options["tool_call_limit"]
         == options["llm_call_limit"]

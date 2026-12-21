@@ -1,4 +1,4 @@
-"""Run on machine A from a separate v11 checkout. Leaves the v10 runs intact."""
+"""Run on machine A from a separate v12 checkout. Leaves the v10 runs intact."""
 
 import fcntl
 import getpass
@@ -16,29 +16,21 @@ REPO = Path(__file__).resolve().parents[1]
 WATCH = Path("/mnt/workspace/AMB-auto-stage2")
 OPS = Path(monitor.__file__)
 BASE = monitor.RUNS
-DEST = BASE / "xskill-v11"
+DEST = BASE / "xskill-v12"
 
 
 def controls():
-    for file, changes in [
-        (OPS, {"xskill-v10": "xskill-v11"}),
-        (
-            WATCH / "prepare_stage2.py",
-            {
-                "xskill-v10": "xskill-v11",
-                '"xskill": Path("/mnt/workspace/AMB-XSkill-v10-c163534")': f'"xskill": Path("{REPO}")',
-            },
-        ),
-    ]:
+    for file in (OPS, WATCH / "prepare_stage2.py"):
         text = file.read_text()
-        updated = text
-        for old, new in changes.items():
-            if old not in updated and new not in updated:
-                raise SystemExit(f"Check mapping manually: {file} {old}")
-            updated = updated.replace(old, new)
+        updated = text.replace("xskill-v10", "xskill-v12").replace("xskill-v11", "xskill-v12")
+        if "xskill-v12" not in updated:
+            raise SystemExit(f"Unknown output mapping in {file}")
+        if file != OPS:
+            line = next(line for line in text.splitlines() if line.strip().startswith('"xskill":'))
+            updated = updated.replace(line, f'    "xskill": Path("{REPO}"),')
         compile(updated, str(file), "exec")
         if text != updated:
-            (monitor.STATE / (file.name + ".before-v11")).write_text(text)
+            (monitor.STATE / (file.name + ".before-v12")).write_text(text)
             yield file, updated
 
 
@@ -56,9 +48,6 @@ def main():
         if not Path(name).is_symlink() and not Path(name).exists():
             Path(name).symlink_to(Path("/mnt/workspace/AgentMemoryBench") / name)
     if sys.argv[1:] == ["apply"]:
-        subprocess.run(
-            [".venv/bin/python", "-u", "-m", "scripts.migrate_xskill", str(BASE)], check=True
-        )
         changes = list(controls())
         with (monitor.STATE / "control.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -70,8 +59,8 @@ def main():
             # Load the updated destination mapping in a fresh process.
         os.execv(sys.executable, [sys.executable, "-B", __file__, "launch"])
     if sys.argv[1:] == ["launch"]:
-        if monitor.destination("xskill") != DEST or not (DEST / "stage1/migration.json").exists():
-            raise SystemExit("Missing migration or monitor mapping")
+        if monitor.destination("xskill") != DEST:
+            raise SystemExit("Missing v12 monitor mapping")
         with (monitor.STATE / "control.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             monitor.launch("stage1", ["xskill"])
@@ -85,9 +74,21 @@ def main():
     if sys.argv[1:]:
         raise SystemExit("Run without arguments")
     monitor.STATE.mkdir(exist_ok=True, parents=True)
-    if monitor.active("upgrade-v11") or monitor.active("stage1-xskill"):
+    if any(
+        monitor.active(job)
+        for job in ("upgrade-v11", "upgrade-v12", "stage1-xskill", "stage2-xskill")
+    ):
         raise SystemExit("Migration or XSkill is running")
     list(controls())
+    subprocess.run(
+        [
+            ".venv/bin/python",
+            "-m",
+            "scripts.checks.check_skill_catalog",
+            str(REPO / ".venv/node_modules/.bin/claude"),
+        ],
+        check=True,
+    )
     for stage in ("stage1", "stage2"):
         source = (
             BASE / "xskill-v10" / stage
@@ -109,6 +110,9 @@ def main():
             ],
             check=True,
         )
+    streams = json.loads((DEST / "stage1/batch.json").read_bytes())["streams"]
+    if len(streams) != 30 or (DEST / "stage1/migration.json").exists():
+        raise SystemExit("Expected 30 Stage 1 plans with no inherited checkpoints")
     expected = {f"balanced-5/seed-{s}/locomo-{h}" for s in (1, 2, 3) for h in (2, 6)}
     batch = json.loads((DEST / "stage2/batch.json").read_bytes())
     if len(batch["streams"]) != 6 or set(batch["streams"]) != expected:
@@ -127,9 +131,9 @@ def main():
     os.environ.update(AMB_MEMORY_API_KEY=key, AMB_JUDGE_API_KEY=key)
     with (monitor.STATE / "control.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if not monitor.active("upgrade-v11"):
+        if not monitor.active("upgrade-v12"):
             monitor.spawn(
-                "upgrade-v11", [sys.executable, "-B", "-u", __file__, "apply"], dict(os.environ)
+                "upgrade-v12", [sys.executable, "-B", "-u", __file__, "apply"], dict(os.environ)
             )
 
 

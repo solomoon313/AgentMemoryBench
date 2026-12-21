@@ -8,6 +8,26 @@ import httpx
 
 from agentmemorybench.agents.recording import model_requests, record_messages
 from agentmemorybench.checkpoints import original_request, worker_turns
+from agentmemorybench.tracing.proxy import CATALOG, filter_skill_catalog
+
+
+def test_catalog_preserves_user_data_and_tool_receipts():
+    entries = "- example: Useful.\nFollow this step.\n- update-config: Hidden.\nMore hidden text.\n"
+    reminder = CATALOG + "\n" + entries + "</system-reminder>\n"
+    raw = dict(type="text", text="Explain update-config.\n" + reminder)
+    result = dict(type="tool_result", content=reminder)
+    messages = [dict(role="user", content=[dict(type="text", text=reminder), raw, result])]
+    req = dict(messages=messages)
+    filter_skill_catalog(req, {"example"})
+    blocks = messages[0]["content"]
+    assert (
+        blocks[0]["text"]
+        == CATALOG + "\n- example: Useful.\nFollow this step.\n</system-reminder>\n"
+    )
+    assert blocks[1]["text"] == "Explain update-config.\n" + reminder
+    assert blocks[2]["content"] == reminder
+    filter_skill_catalog(req, set())
+    assert blocks == [raw, result]
 
 
 def test_recorded_episode():

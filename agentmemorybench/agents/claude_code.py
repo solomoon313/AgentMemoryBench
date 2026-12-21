@@ -82,10 +82,12 @@ def run_claude(
         if session:
             allowed.extend("mcp__amb__" + t["function"]["name"] for t in session.tools)
         native = skills_dir is not None
+        published = None
         if native:
             folder = workspace / ".claude" / "skills"
             shutil.copytree(skills_dir, folder)
-            allowed.append("Skill")
+            published = {p.name for p in folder.iterdir() if (p / "SKILL.md").is_file()}
+            allowed.extend(f"Skill({name})" for name in sorted(published))
         permissions = ["--allowedTools", ",".join(allowed)] if allowed else []
         keys = (
             "PATH HOME USERPROFILE SYSTEMROOT TEMP TMP TMPDIR ANTHROPIC_BASE_URL ANTHROPIC_API_KEY"
@@ -101,8 +103,8 @@ def run_claude(
         started = time.monotonic()
         upstream = env["ANTHROPIC_BASE_URL"]
         relay = (
-            record_messages(upstream, trace, timeout)
-            if trace is not None
+            record_messages(upstream, trace if trace is not None else {}, timeout, published=published)
+            if trace is not None or native
             else nullcontext(upstream)
         )
         try:

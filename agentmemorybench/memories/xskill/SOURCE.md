@@ -10,8 +10,17 @@ heading and the agents' own context budgets are unchanged.
 
 ## Default online view
 
+Starting with v12 the relay retains only published project names in the
+Claude Code 2.1.143 skill catalog, including repeated requests and token
+counts. With no published skills it removes that reminder. The native
+Skill tool remains available. Named permissions and dontAsk prevent
+loading unlisted built-ins such as update-config. The Messages trace
+records the forwarded input. The native CLI log is preserved separately.
+This changes the first task input, so v12 starts from empty memory with
+the same frozen plans and inherits no previous answers or snapshots.
+
 `convert(raw, reward=...)` keeps each actual user turn once and retains the
-first query in metadata. In v11 the runner passes the pre-event catalog.
+first query in metadata. Since v11 the runner passes the pre-event catalog.
 For names in that catalog it associates a Skill body with its tool receipt
 using `sourceToolUseID`. For other names it keeps the call and receipt
 but omits the instruction body from the learning Markdown and tool output
