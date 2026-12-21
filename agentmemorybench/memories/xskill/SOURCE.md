@@ -67,7 +67,7 @@ assignment when none matches. Existing candidate folders retain upstream
 behavior. Each such miss increments `cluster_missing_skill_reads`. No skill
 is created or assigned automatically.
 
-Since v8 AMB allows 20 tool requests or model calls per split or cluster
+In v10 AMB allows 32 tool requests or model calls per split, 20 per cluster
 agent run and 64 per edit run. A main skill can receive up to 20 candidates
 per batch. Reading their metadata could consume the entire v7 budget.
 After either limit, AMB removes tools for one final completion. A tool
@@ -77,6 +77,13 @@ the task-solving Claude process. A memory slot covers a serial learning pass
 with a 1,800-second subprocess timeout. This includes all three learning
 phases. The request timeout and 4,096-token output budget are
 unchanged. Failed updates roll back to the previous snapshot.
+For the v9 transition, scripts/migrate_xskill.py audits all available attempts
+for each committed event. An incomplete audit or a split reaching 20 ends
+eligibility for reuse. Restore the latest earlier rolling or archived state,
+retain the original answer at that boundary if available, and run subsequent
+updates under v10. The v9 directory stays intact. Per-stream reuse.json and
+the batch migration.json identify inherited measurements and rollback points.
+These are audited prefixes, not fresh v10 measurements.
 Successful updates save the skill repositories, candidates, atoms and
 trajectories before writing the event receipt. A receipt can recover an
 update that finished before AMB saved the corresponding done checkpoint.

@@ -46,7 +46,7 @@ def scripted_worker():
             print(str(msgs[-1])[:320], file=sys.stderr)
         slug = "sql-extrema"
         if not tools:
-            assert n == 20 and os.getenv("AMB_TEST_REPEAT")
+            assert n == 32 and os.getenv("AMB_TEST_REPEAT")
             actions = []
         elif "submit_atom" in tools:
             line = int(re.search(r"\[line:(\d+)\]", prompt)[1])
@@ -64,7 +64,9 @@ def scripted_worker():
                 )
             ]
             if repeat:
-                actions *= 24
+                actions *= 36
+            elif sys.argv[2] == "traj_000001":
+                actions = [("look", dict(line=line, after=i)) for i in range(23)] + actions
         elif "add_task_to_skill" in tools:
             atom = re.search(r"atom_traj_\d+_\d+", prompt)[0]
             actions = []
@@ -253,6 +255,7 @@ def test_online_evolution(tmp_path, monkeypatch):
             MemoryEvent(1, "dbbench-std", "execution", [], 1, native_log=raw), usage=MemoryUsage()
         )
         assert first["skills_published"] == 1
+        assert first["split_calls"] == 24 and first["split_forced_finals"] == 0
         assert first["cluster_missing_skill_reads"] == 1
         assert first["skill_available_targets"] == first["skill_invocations"] == 0
         skill = bank.skills_dir / "sql-extrema" / "SKILL.md"

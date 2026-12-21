@@ -70,8 +70,19 @@ ADD = dict(
 NOOP = dict(reasoning="Nothing new", operations=[])
 
 
-@pytest.mark.parametrize("role", ["reflect", "curate"])
-@pytest.mark.parametrize("finish,broken", [("length", '{"a":'), ("stop", '{"a":1' + " \n" * 160)])
+@pytest.mark.parametrize(
+    "role,finish,broken",
+    [
+        (role, finish, broken)
+        for role in ("reflect", "curate")
+        for finish, broken in [("length", '{"a":'), ("stop", '{"a":1' + " \n" * 160)]
+    ]
+    + [
+        ("reflect", "stop", {"reasoning": "Only a short explanation"}),
+        ("reflect", "stop", {"bullet_tags": {}}),
+        ("reflect", "stop", {"bullet_tags": None}),
+    ],
+)
 def test_vllm_recovery_is_per_call(adapter, monkeypatch, role, finish, broken):
     import openai
     from agentmemorybench.execution.retry import run_stage

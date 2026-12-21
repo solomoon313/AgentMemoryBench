@@ -177,6 +177,8 @@ class ACE:
             except json.JSONDecodeError as exc:
                 raise RuntimeError("ACE Reflector returned invalid JSON") from exc
             if not isinstance(data, dict) or not isinstance(data.get("bullet_tags"), list):
+                if MEMORY.get("provider") == "vllm":
+                    self.retry_call = f"reflect_{i}"
                 raise RuntimeError("ACE Reflector response lacks bullet_tags")
             # Never credit IDs copied from examples, omitted by the budget or invented.
             tags = [

@@ -47,7 +47,9 @@ embedding-based bullet analyzer is disabled.
 The initial request uses the original decoding settings. If a reply fails
 JSON parsing and either finishes with `length` or contains at least 90%
 whitespace over 256 or more characters, subsequent attempts for that
-event and role use `repetition_penalty=1.05`. This uses the existing stage
+event and role use `repetition_penalty=1.05`. A Reflector response with
+missing or non-list `bullet_tags` triggers the same recovery. An explicit
+empty list is still valid. This uses the existing stage
 retry budget. A fresh process starts with the original settings again.
 The prompt, 4096-token limit and output validation stay unchanged.
 
