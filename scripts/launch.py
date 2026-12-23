@@ -17,7 +17,7 @@ from scripts.service_config import load_services
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("suite", choices=["check", "smoke", "stage1", "stage2", "single"])
+    parser.add_argument("suite", choices=["check", "smoke", "stage1", "stage2", "single", "replay"])
     parser.add_argument("--config", type=Path, default=Path("configs/qwen38-27b.toml"))
     parser.add_argument("--services", type=Path, default=Path("configs/services.toml"))
     parser.add_argument("--memory", required=True, choices=METHODS)
@@ -50,6 +50,25 @@ def main():
     ]
     for key in ("NO_PROXY", "no_proxy"):
         os.environ[key] = ",".join(filter(None, [os.getenv(key), "localhost", "127.0.0.1", *hosts]))
+    if args.suite == "replay":
+        if not args.output or args.plans_from:
+            parser.error("Replay needs --source SUITE and a separate --output directory")
+        os.execl(
+            str(py),
+            str(py),
+            "-u",
+            "-m",
+            "scripts.replay",
+            "--memory",
+            args.memory,
+            "--model",
+            agent["model"],
+            "--tokenizer",
+            agent["tokenizer"],
+            "--output",
+            str(args.output),
+            *flags,
+        )
     if args.suite == "check":
         if not method.role or flags:
             parser.error("Use smoke for B0-B2. check takes no batch flags.")

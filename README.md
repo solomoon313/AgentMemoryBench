@@ -320,6 +320,43 @@ It yields a search callable bound to that cutoff, or the published skill
 directory for XSkill. Use a fresh view per replay target. The view exposes
 no update hook. Replay sampling and scoring are separate from snapshot capture.
 
+### E8 read-only replay
+
+After snapshot verification, point the launcher at a completed online suite.
+Use the same services and credentials as Online. Example for B2:
+
+```bash
+src=/mnt/data/AgentMemoryBench/outputs/qwen38-27b/online/fixed/b012/stage2
+out=/mnt/data/AgentMemoryBench/outputs/qwen38-27b/replay/fixed
+bash scripts/run.sh replay --memory chunk-rag --source "$src" --output "$out" --plan-only
+# Remove --plan-only to run. For a pilot add --stream balanced-5/seed-1/locomo-6.
+```
+
+Only histories 2 and 6 are selected. Each fifth supplies five QA and five
+execution probes by default (`--per-kind`). Selection uses the plan, history
+and seed, never scores or method identity. Execution sampling favors domain
+coverage within a segment and then underrepresented domains. Compare the
+target lists and original plans across methods. Use a different output root for
+each model, protocol or sample size. Planning checks metadata and records
+the panel without running models. Execution reopens an isolated snapshot
+for each probe and starts a fresh episode. Repeating the command skips
+completed probes. Incomplete attempts can be repeated.
+
+Under `OUTPUT/STAGE/METHOD/STREAM`, `plan.json` binds snapshots to
+[segment percent, original event position, kind]. Each snapshot folder
+contains one result per probe plus traces. Candidate texts are private
+diagnostic data. Skill access is recorded via the native trace instead.
+The online score is retained for comparison only.
+
+In `metrics.json`, each matrix is indexed by source segment then snapshot.
+Replay SR averages all five final segment scores. BWT averages final minus
+first post-segment score over segments 1?4. Forgetting averages the observed
+segment peak (including the endpoint) minus final over those same segments.
+It may reflect generation noise. All scores are fractions. A full invocation
+writes `summary.json` per method with equal stream weighting within seed,
+then mean, sample SD and sample variance across seeds, separately for QA
+and execution. With one seed, SD and variance are null.
+
 ### Batch results
 
 At batch end, `summary.csv` lists one row per stream. Only streams with
