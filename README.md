@@ -328,11 +328,13 @@ Use the same services and credentials as Online. Example for B2:
 ```bash
 src=/mnt/data/AgentMemoryBench/outputs/qwen38-27b/online/fixed/b012/stage2
 out=/mnt/data/AgentMemoryBench/outputs/qwen38-27b/replay/fixed
-bash scripts/run.sh replay --memory chunk-rag --source "$src" --output "$out" --plan-only
+bash scripts/run.sh replay --memory chunk-rag --source "$src" --output "$out" --full --plan-only
 # Remove --plan-only to run. For a pilot add --stream balanced-5/seed-1/locomo-6.
 ```
 
-Only histories 2 and 6 are selected. Each fifth supplies five QA and five
+Only histories 2 and 6 are selected. Use `--full` for every scored target
+at every eligible checkpoint. This is 584 + 614 probes per seed in Stage 2.
+Without this flag each fifth supplies five QA and five
 execution probes by default (`--per-kind`). Selection uses the plan, history
 and seed, never scores or method identity. Execution sampling favors domain
 coverage within a segment and then underrepresented domains. Compare the
@@ -342,20 +344,42 @@ the panel without running models. Execution reopens an isolated snapshot
 for each probe and starts a fresh episode. Repeating the command skips
 completed probes. Incomplete attempts can be repeated.
 
-Under `OUTPUT/STAGE/METHOD/STREAM`, `plan.json` binds snapshots to
-[segment percent, original event position, kind]. Each snapshot folder
-contains one result per probe plus traces. Candidate texts are private
-diagnostic data. Skill access is recorded via the native trace instead.
-The online score is retained for comparison only.
+Start with two files under `OUTPUT/STAGE/METHOD`. A single-stream pilot
+places its reports under the selected stream. Reuse the original arguments
+with `--report-only` to rebuild them from complete records without running
+the agent, controller or judge. Missing probes stop reporting.
 
-In `metrics.json`, each matrix is indexed by source segment then snapshot.
-Replay SR averages all five final segment scores. BWT averages final minus
-first post-segment score over segments 1?4. Forgetting averages the observed
-segment peak (including the endpoint) minus final over those same segments.
-It may reflect generation noise. All scores are fractions. A full invocation
-writes `summary.json` per method with equal stream weighting within seed,
-then mean, sample SD and sample variance across seeds, separately for QA
-and execution. With one seed, SD and variance are null.
+- `summary.json` contains the three metrics and BWT at gaps 1 to 4, averaged
+  over streams within each seed, then reported with mean, sample SD and
+  variance across seeds. Single-seed dispersion is null. The paired section
+  breaks down online, first and final scores by QA, execution and execution
+  environment. Gains use the same targets at all three points, including the
+  last segment. The later gain therefore has different weights from BWT.
+  Percentile 95% intervals for these gains jointly resample all occurrences
+  of a target ID (2,000 draws, seed 42) with fixed observation weights.
+  They describe task variation conditional on the observed stream histories,
+  not uncertainty across new users. A single unique target has no interval.
+- `cases.jsonl` has one row per original target per stream. Join by stream,
+  source_position and target_id within a suite. Resolve online paths from
+  `source_runs/stream` and replay paths from `replay_root/stream` using the
+  roots in the summary. Each replay entry links a trace and a result with
+  retrieval candidates, budget metadata and judge output. Skill calls use
+  the native trace. Keep traces, candidates and reference answers private.
+
+Each stream retains `plan.json`, `metrics.json` and the original numbered
+checkpoint directories. Matrices use source segment then evaluation round.
+Replay SR weights all final targets equally within each stream and kind.
+BWT averages final minus first post-segment score over segments 1 to 4.
+Forgetting averages peak (including final) minus final over those segments.
+Gap d compares each segment's first observation with its observation d rounds
+later, averaging over the 5-d eligible segments. All scores are fractions.
+
+For a matched sensitivity check, add `--frozen-null` to repeat each segment
+at its own first post-segment snapshot for every eligible round. Results go
+under `OUTPUT/frozen-null/`. The folder and evaluation_round identify the
+round, while snapshot identifies the actual memory cutoff. Compare matched
+panels with the same number of repeats. This measures apparent drift under
+fixed memory, including agent, retrieval, environment and judge variability.
 
 ### Batch results
 

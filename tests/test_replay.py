@@ -24,6 +24,7 @@ def test_three_metrics_and_seed_variance():
     r = replay.metrics(scores, targets)
     assert r["qa"]["replay_sr"] == 0 and r["qa"]["bwt"] == 0
     assert r["qa"]["forgetting"] == 0.25
+    assert r["qa"]["bwt_by_gap"] == {1: 0, 2: 1 / 3, 3: 0, 4: 0}
     assert r["execution"]["bwt"] == -0.25
     assert sum(map(len, r["qa"]["matrix"].values())) == 15
     one = replay.metrics(dict.fromkeys(scores, 1), targets)
@@ -143,8 +144,39 @@ def test_read_only_replay_resume(tmp_path, monkeypatch):
     root = out / "stage2/none"
     assert json.loads((root / "summary.json").read_bytes())["execution"]["replay_sr"]["mean"] == 1
     row = json.loads((root / slug / "020/000001.json").read_bytes())
+    cases = [json.loads(line) for line in (root / "cases.jsonl").read_bytes().splitlines()]
+    assert len(cases) == 10
+    assert cases[0]["target_id"] == "0" and len(cases[0]["replay"]) == 5
+    assert cases[1]["target_id"] == "os-std/0"
+    assert (root / slug / cases[0]["replay"][-1]["trace"]).exists()
+    assert (run / cases[0]["online"]["checkpoint"]).exists()
+    original = (root / "summary.json").read_bytes()
+    with monkeypatch.context() as m:
+        m.setattr(replay, "online_judge", Mock(side_effect=AssertionError))
+        m.setattr(replay, "Controller", Mock(side_effect=AssertionError))
+        sys.argv.append("--report-only")
+        replay.main()
+        sys.argv.pop()
+        assert (root / "summary.json").read_bytes() == original
     assert row["online"] == 0 and row["record"]["reward"] == 1
     assert not (root / slug / "020/000004.json").exists()
+    assert frozen == {p: digest(p) for p in source.rglob("*") if p.is_file()}
+    sys.argv[-2:] = ["--full", "--frozen-null"]
+    observed = []
+    original = replay.probe
+
+    def check_cutoff(ctx, mark, pos, *args):
+        observed.append((mark, pos))
+        return original(ctx, mark, pos, *args)
+
+    monkeypatch.setattr(replay, "probe", check_cutoff)
+    replay.main()
+    assert len(observed) == 30
+    assert all(mark == 20 * (1 + p // 3) for mark, p in observed)
+    frozen_row = json.loads(
+        (out / "frozen-null/stage2/none" / slug / "100/000001.json").read_bytes()
+    )
+    assert frozen_row["snapshot"] == 20 and frozen_row["evaluation_round"] == 100
     assert frozen == {p: digest(p) for p in source.rglob("*") if p.is_file()}
     refs.write_text("changed")
     with pytest.raises(ValueError, match="references"):
@@ -187,3 +219,42 @@ def test_probe_logs_only_frozen_candidates(tmp_path, monkeypatch):
     assert answer.call_args.kwargs["memory"] == "entry 0\n\nentry 1"
     assert [e["content"] for e in row["candidates"]] == ["entry 0", "entry 1"]
     assert row["record"]["read_positions"] == [0, 1]
+
+
+@pytest.mark.parametrize("n, expected", [(97, 584), (102, 614)])
+def test_full_panel(n, expected):
+    events = [dict(kind="session")]
+    for i in range(n):
+        events.extend([dict(kind="execution", task="db"), dict(kind="qa")])
+    events.append(dict(kind="session"))
+    panel = replay.sample(dict(task="balanced-5", seed=1, history=2, events=events), None)
+    assert [p for _, p, _ in panel] == list(range(1, 2 * n + 1))
+    scores = {(i, p): int(j == 20) for j, p, _ in panel for i in replay.MARKS if j <= i}
+    assert len(scores) == expected
+    for r in replay.metrics(scores, panel).values():
+        assert r["replay_sr"] == r["segment_sizes"][20] / n
+        assert r["forgetting"] == r["bwt"] == 0
+
+
+def test_paired_intervals_cluster_repeated_tasks():
+    cases = [
+        dict(
+            kind="execution",
+            task="os-std",
+            seed=seed,
+            stream=str(seed),
+            target_id=x,
+            online={"reward": 0},
+            replay=[{"reward": 1}, {"reward": int(x == "X")}],
+        )
+        for seed in (1, 2, 3)
+        for x in ("X", "Y")
+    ]
+    r = replay.paired_gains(cases, draws=200)
+    assert r["execution"] == r["os-std"]
+    v = r["execution"]
+    assert (v["n"], v["unique_targets"]) == (6, 2)
+    assert v["early_gain"]["ci95"] == [1, 1]
+    assert v["overall_gain"]["delta"] == pytest.approx(0.5)
+    assert v["later_gain"]["delta"] == pytest.approx(-0.5)
+    assert replay.paired_gains(cases[:1])["execution"]["overall_gain"]["ci95"] is None

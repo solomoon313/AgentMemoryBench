@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from contextlib import nullcontext
 from dataclasses import asdict
 from functools import partial
 from io import StringIO
@@ -11,7 +12,15 @@ from time import monotonic
 from agentmemorybench.environments import Controller
 from agentmemorybench.environments.locomo import PUBLIC
 from agentmemorybench.evaluation.locomo import MODEL, online_judge
-from agentmemorybench.evaluation.replay import MARKS, aggregate, metrics, sample
+from agentmemorybench.evaluation.replay import (
+    BOOTSTRAP_DRAWS,
+    BOOTSTRAP_SEED,
+    MARKS,
+    aggregate,
+    metrics,
+    paired_gains,
+    sample,
+)
 from agentmemorybench.execution.event import Event
 from agentmemorybench.execution.retry import run_stage
 from agentmemorybench.memories.base import MemoryQuery
@@ -65,7 +74,7 @@ def save(path, data):
     tmp.replace(path)
 
 
-def replay(run, questions, dest, args):
+def replay(run, questions, dest, args, slug):
     series = Snapshots(run)
     spec = series.spec
     method = spec["memory"]
@@ -84,14 +93,17 @@ def replay(run, questions, dest, args):
         raise ValueError("Missing snapshots. Verify the source with scripts.snapshots")
     budget = spec.get("retrieval", spec.get(method, {})).get("memory_tokens", DEFAULT_BUDGET)
     tokenizer = args.tokenizer if METHODS[method].uses_budget else None
-    for k, v in settings_for(method, tokenizer, budget, "local").items():
-        if spec.get(k) != v:
-            raise ValueError(f"Source settings differ: {k}")
-    selections = sample(spec, args.per_kind)
+    if not args.report_only:
+        for k, v in settings_for(method, tokenizer, budget, "local").items():
+            if spec.get(k) != v:
+                raise ValueError(f"Source settings differ: {k}")
+    selections = sample(spec, None if args.full else args.per_kind)
     plan = dict(version=1, snapshots=series.data, targets=[list(t) for t in selections])
+    if args.frozen_null:
+        plan["frozen_null"] = "first-post-segment"
     dest.mkdir(parents=True, exist_ok=True)
     path = dest / "plan.json"
-    if path.exists():
+    if path.exists() or args.report_only:
         if json.loads(path.read_bytes()) != plan:
             raise ValueError(f"Different replay plan at {dest}")
     else:
@@ -101,38 +113,83 @@ def replay(run, questions, dest, args):
     if args.plan_only:
         return
     encoder = None
-    if tokenizer:
+    if tokenizer and not args.report_only:
         from tokenizers import Tokenizer
 
         encoder = Tokenizer.from_file(str(tokenizer))
         encoder.no_padding()
         encoder.no_truncation()
     ctx = StreamContext(run, [], encoder, "local", None, spec, PUBLIC, budget)
-    controller = Controller()
+    controller = None if args.report_only else Controller()
     scores = {}
-    with online_judge(questions) as grade:
+    cases = {}
+    for j, p, k in selections:
+        task = spec["events"][p]
+        checkpoint = f"checkpoints/{p:06d}.done.json"
+        original = json.loads((run / checkpoint).read_bytes())["record"]
+        task_name = task.get("task", "locomo")
+        target_id = task["qa_id"] if k == "qa" else f"{task_name}/{task['index']}"
+        cases[p] = dict(
+            stream=slug,
+            seed=spec["seed"],
+            history=spec["history"],
+            method=method,
+            kind=k,
+            task=task_name,
+            target_id=target_id,
+            source_position=p,
+            segment=j,
+            online=dict(
+                reward=original["reward"], checkpoint=checkpoint, trace=original.get("trace")
+            ),
+            replay=[],
+        )
+    with nullcontext() if args.report_only else online_judge(questions) as grade:
         for i, j, p, k in jobs:
             folder = dest / f"{i:03d}"
-            folder.mkdir(exist_ok=True)
             result = folder / f"{p:06d}.json"
-            if result.exists():
+            cutoff = j if args.frozen_null else i
+            if result.exists() or args.report_only:
                 row = json.loads(result.read_bytes())
             else:
-                row = probe(ctx, i, p, folder, controller, grade, args.retries)
+                folder.mkdir(exist_ok=True)
+                row = probe(ctx, cutoff, p, folder, controller, grade, args.retries)
                 row.update(
-                    snapshot=i,
+                    snapshot=cutoff,
+                    evaluation_round=i,
                     segment=j,
                     source_position=p,
-                    online=json.loads((run / "checkpoints" / f"{p:06d}.done.json").read_bytes())[
-                        "record"
-                    ]["reward"],
+                    online=cases[p]["online"]["reward"],
                 )
                 save(result, row)
                 print(f"Saved M{i} T{j} {k} {p}")
-            scores[i, p] = row["record"]["reward"]
+            rec = row["record"]
+            target = cases[p]["target_id"]
+            actual = rec["qa_id"] if k == "qa" else f"{rec['task']}/{rec['index']}"
+            if target != actual or rec["position"] != p:
+                raise ValueError(f"Replay target mismatch: {result}")
+            if (
+                row["snapshot"],
+                row.get("evaluation_round", i),
+                row["segment"],
+                row["source_position"],
+                rec["kind"],
+                row["online"],
+            ) != (cutoff, i, j, p, k, cases[p]["online"]["reward"]):
+                raise ValueError(f"Replay record does not match panel: {result}")
+            scores[i, p] = rec["reward"]
+            cases[p]["replay"].append(
+                dict(
+                    round=i,
+                    snapshot=cutoff,
+                    reward=rec["reward"],
+                    result=result.relative_to(dest).as_posix(),
+                    trace=f"{i:03d}/" + rec["trace"],
+                )
+            )
     summary = metrics(scores, selections)
     save(dest / "metrics.json", summary)
-    return spec["seed"], summary
+    return spec["seed"], summary, list(cases.values())
 
 
 def main():
@@ -143,9 +200,26 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--tokenizer", type=Path, required=True)
     parser.add_argument("--stream", help="Plan slug without method prefix")
-    parser.add_argument("--per-kind", type=int, default=5)
+    panel = parser.add_mutually_exclusive_group()
+    panel.add_argument(
+        "--full", action="store_true", help="Replay every scored target in each eligible snapshot"
+    )
+    panel.add_argument(
+        "--per-kind", type=int, default=5, help="Pilot probes per kind per segment (default 5)"
+    )
+    parser.add_argument(
+        "--frozen-null",
+        action="store_true",
+        help="Repeat each segment on its own first post-segment snapshot",
+    )
     parser.add_argument("--retries", type=int, default=0)
-    parser.add_argument("--plan-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--plan-only", action="store_true")
+    mode.add_argument(
+        "--report-only",
+        action="store_true",
+        help="Rebuild analysis from completed probes without inference",
+    )
     args = parser.parse_args()
     src = args.source.resolve()
     if args.output.resolve().is_relative_to(src) or args.per_kind < 1 or args.retries < 0:
@@ -158,17 +232,39 @@ def main():
         streams = [args.stream]
     if not streams or batch["settings"]["suite"] not in ("stage1", "stage2"):
         parser.error("Expected a Stage 1 or Stage 2 suite with histories 2 and 6")
-    dest = args.output / batch["settings"]["suite"] / args.memory
+    root = args.output / "frozen-null" if args.frozen_null else args.output
+    dest = root / batch["settings"]["suite"] / args.memory
     runs = src / "runs"
     if args.memory != "none":
         runs = runs / args.memory
     results = []
+    cases = []
     for slug in streams:
-        results.append(
-            replay(runs / slug, src / "plans" / slug / "questions.jsonl", dest / slug, args)
+        result = replay(
+            runs / slug, src / "plans" / slug / "questions.jsonl", dest / slug, args, slug
         )
-    if not args.plan_only and not args.stream:
-        save(dest / "summary.json", aggregate(results))
+        if result:
+            seed, stats, panel_rows = result
+            results.append((seed, stats))
+            cases.extend(panel_rows)
+    if not results:
+        return
+    report_dir = dest / args.stream if args.stream else dest
+    report = aggregate(results)
+    report["paired"] = paired_gains(cases)
+    report["source_runs"] = str(runs)
+    report["replay_root"] = str(dest.resolve())
+    report["panel"] = "full" if args.full else dict(per_kind=args.per_kind)
+    report["mode"] = "frozen-null" if args.frozen_null else "replay"
+    report["streams"] = streams
+    report["bootstrap"] = dict(unit="target_id", draws=BOOTSTRAP_DRAWS, seed=BOOTSTRAP_SEED)
+    index = report_dir / "cases.jsonl"
+    with index.with_suffix(".tmp").open("w", encoding="utf8") as f:
+        for case in cases:
+            print(json.dumps(case, ensure_ascii=False), file=f)
+    index.with_suffix(".tmp").replace(index)
+    save(report_dir / "summary.json", report)
+    print("Report", report_dir)
 
 
 if __name__ == "__main__":
