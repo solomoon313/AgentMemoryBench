@@ -109,7 +109,11 @@ class ReMe:
         self.model = model
         self._last_update = None
         self.clock = timeline(conversation, events)
-        self.boundaries = {i - 1 for i, e in enumerate(events) if i and e["kind"] == "session"}
+        self.boundaries = {
+            i
+            for i, (prev, nxt) in enumerate(zip(events, events[1:]))
+            if nxt["kind"] == "session" or prev.get("source_session") != nxt.get("source_session")
+        }
         self.boundaries.add(len(events) - 1)
         self.store = run / "memory"
         self.store.mkdir(exist_ok=True)
@@ -147,7 +151,9 @@ class ReMe:
                 as_llm=dict(
                     default=dict(
                         model=self.model,
-                        credential=dict(api_key=self.key, base_url=MEMORY.get("base_url", siliconflow.LOCAL_URL)),
+                        credential=dict(
+                            api_key=self.key, base_url=MEMORY.get("base_url", siliconflow.LOCAL_URL)
+                        ),
                         stream=False,
                         max_retries=0,
                         parameters=dict(max_tokens=4096, temperature=0, thinking_enable=False),

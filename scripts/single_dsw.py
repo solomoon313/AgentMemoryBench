@@ -23,8 +23,8 @@ def main():
     parser.add_argument("methods", nargs="*")
     args = parser.parse_args()
     methods = args.methods or ["mem0", "awm"]
-    if not set(methods) <= {"mem0", "awm"}:
-        parser.error("Choose mem0, awm or both")
+    if not set(methods) <= {"mem0", "awm", "everos", "reme"}:
+        parser.error("Choose mem0, awm, everos or reme")
     if args.action == "status":
         for m in methods:
             print(m, "PID", monitor.active("single-" + m))
@@ -44,7 +44,7 @@ def main():
         AMB_JUDGE_URL="http://10.10.0.28:18083/v1",
         DOCKER_HOST="unix:///var/docker/proxy/docker-proxy.sock",
     )
-    for env in (".venv", ".venv-mem0"):
+    for env in [".venv", *(".venv-" + m for m in methods if m != "awm")]:
         link = REPO / env
         if not link.is_symlink() and not link.exists():
             link.symlink_to(Path("/mnt/workspace/AgentMemoryBench") / env)
@@ -73,6 +73,18 @@ def main():
         for slug in index["streams"]:
             plan = json.loads((root / "plans" / slug / "manifest.json").read_bytes())
             counts.update(e["kind"] for e in plan["events"])
+            for event in plan["events"]:
+                if method in ("everos", "reme") and event["kind"] == "execution":
+                    event.pop("source_session")
+                    event.pop("source_offset")
+            if method in ("everos", "reme"):
+                ref = monitor.destination("mem0") / "single/plans" / slug
+                if (
+                    plan != json.loads((ref / "manifest.json").read_bytes())
+                    or (ref / "questions.jsonl").read_bytes()
+                    != (root / "plans" / slug / "questions.jsonl").read_bytes()
+                ):
+                    raise SystemExit(f"{method}: mismatch with Mem0 Single at {slug}")
             if slug in plans and plans[slug] != plan:
                 raise SystemExit(f"Unmatched plans: {slug}")
             plans[slug] = plan

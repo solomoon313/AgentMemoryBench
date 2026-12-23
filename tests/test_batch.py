@@ -419,3 +419,51 @@ def test_memory_keys_prompt_once_per_pending_batch(tmp_path, monkeypatch, method
     for path in (tmp_path / "smoke").rglob("*"):
         if path.is_file():
             assert b"-secret" not in path.read_bytes()
+
+
+@pytest.mark.skipif(not PUBLIC.exists(), reason="LoCoMo data not installed")
+def test_single_workspace_clock(tmp_path, monkeypatch):
+    from agentmemorybench.memories.timeline import timeline
+    from agentmemorybench.memories.reme.memory import ReMe
+    from agentmemorybench import siliconflow
+
+    monkeypatch.setenv(siliconflow.key_name("ReMe"), "stub")
+    monkeypatch.setattr(ReMe, "_open", lambda self, n: None)
+    monkeypatch.setattr(
+        batch.Controller,
+        "get_indices",
+        Mock(side_effect=[list(range(n)) for n in (300, 144, 150, 109, 200)]),
+    )
+    args = ["--output", str(tmp_path), "--plan-only"]
+    monkeypatch.setattr(sys, "argv", ["batch", "stage1", *args])
+    batch.main()
+    src = tmp_path / "stage1"
+    sys.argv = ["batch", "single", "--memory", "everos", "reme", "--plans-from", str(src), *args]
+    batch.main()
+    conv = {
+        x["conversation_idx"]: x
+        for x in map(json.loads, (PUBLIC / "conversations.jsonl").read_bytes().splitlines())
+    }
+    count = 0
+    for slug in json.loads((src / "batch.json").read_bytes())["streams"]:
+        old = json.loads((src / "plans" / slug / "manifest.json").read_bytes())
+        new = json.loads((tmp_path / "single/plans" / slug / "manifest.json").read_bytes())
+        events = new["events"]
+        user = conv[new["history"]]
+        mixed = timeline(user, old["events"])
+        assert timeline(user, events) == [mixed[i] for i in new["source_positions"]]
+        ends = set()
+        for idx, (p, e) in enumerate(zip(new["source_positions"], events, strict=True)):
+            assert e["kind"] == "execution"
+            assert set(e) == {"kind", "task", "index", "source_session", "source_offset"}
+            assert e["index"] == old["events"][p]["index"]
+            if idx == len(events) - 1 or any(
+                x["kind"] == "session"
+                for x in old["events"][p + 1 : new["source_positions"][idx + 1]]
+            ):
+                ends.add(idx)
+        bank = ReMe(tmp_path, 0, None, user, events)
+        assert bank.boundaries == ends
+        bank.loop.close()
+        count += len(events)
+    assert count == 2985

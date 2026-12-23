@@ -155,7 +155,10 @@ def run_parallel(
     ctx = get_context("spawn")
     # EverOS 1.8 caches LanceDB asyncio locks by table across stream event loops.
     fresh_workers = any(method == "everos" for _, method in pending)
-    with ctx.Manager() as manager, ctx.Pool(count, maxtasksperchild=1 if fresh_workers else None) as pool:
+    with (
+        ctx.Manager() as manager,
+        ctx.Pool(count, maxtasksperchild=1 if fresh_workers else None) as pool,
+    ):
         updates = manager.Queue()
 
         global_pause = manager.Event()
@@ -252,7 +255,7 @@ def run_parallel(
         return [result.get() for result in results]
 
 
-def freeze_single(root, source, streams, seeds):
+def freeze_single(root, source, streams, seeds, *, preserve_clock=False):
     """Project frozen Stage 1 events, preserving source positions and task order."""
     expected = {f"{d}/seed-{s}/locomo-{h}" for d in DOMAINS for s in seeds for h in (2, 6)}
     if set(streams) != expected or len(streams) != len(expected):
@@ -291,7 +294,16 @@ def freeze_single(root, source, streams, seeds):
             (dest / "questions.jsonl").write_bytes(refs)
         dest = root / "plans" / slug
         dest.mkdir(parents=True, exist_ok=True)
-        meta = dict(plan, events=[events[i] for i in positions], source_positions=positions)
+        selected = [events[i] for i in positions]
+        if preserve_clock:
+            # Keep the matched task time and session grouping without adding dialogue.
+            selected = []
+            for i, event in enumerate(events):
+                if event["kind"] == "session":
+                    anchor, session = i, event["session"]
+                elif event["kind"] == "execution":
+                    selected.append(dict(event, source_session=session, source_offset=i - anchor))
+        meta = dict(plan, events=selected, source_positions=positions)
         (dest / "manifest.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf8")
         (dest / "questions.jsonl").write_bytes(b"")
         execution.append(slug)
@@ -349,7 +361,13 @@ def prepare_batch(args, seeds, parser):
             batch["plans_from"] = str(args.plans_from.resolve())
             streams = source["streams"]
             if args.suite == "single":
-                streams = freeze_single(root, args.plans_from, streams, seeds)
+                streams = freeze_single(
+                    root,
+                    args.plans_from,
+                    streams,
+                    seeds,
+                    preserve_clock=bool({"everos", "reme"}.intersection(args.memory)),
+                )
             else:
                 for slug in streams:
                     dest = root / "plans" / slug

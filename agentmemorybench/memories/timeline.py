@@ -8,7 +8,11 @@ def timeline(conversation, events):
     sessions = {s["session_index"]: s for s in conversation["sessions"]}
     clock = []
     for i, event in enumerate(events):
-        if event["kind"] == "session":
+        if "source_session" in event:
+            stamp = sessions[event["source_session"]]["date_time"]
+            date = datetime.strptime(stamp, "%I:%M %p on %d %B, %Y").replace(tzinfo=timezone.utc)
+            clock.append((int(date.timestamp() * 1000) + event["source_offset"] * 1000, []))
+        elif event["kind"] == "session":
             raw = sessions[event["session"]]
             stamp = raw["date_time"]
             text = "\n".join([stamp, *(f"{m['speaker']}: {m['text']}" for m in raw["messages"])])
