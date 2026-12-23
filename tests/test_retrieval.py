@@ -11,6 +11,8 @@ from agentmemorybench.execution import event as event_module
 from agentmemorybench.memories.base import MemoryEvent, MemoryQuery, MemoryUsage
 from agentmemorybench.memories.budget import pack_memory
 from agentmemorybench.memories.chunk_rag.memory import ChunkRAG
+from agentmemorybench.memories.recent_context import RecentContext
+from agentmemorybench.memories.registry import settings_for
 from agentmemorybench.memories.retrieval import RetrievalMemory, history_text
 from agentmemorybench.memories.streamicl.memory import StreamICL
 
@@ -23,6 +25,105 @@ def tokenizer(tmp_path):
     path = tmp_path / "tokenizer.json"
     encoder.save(str(path))
     return path, encoder
+
+
+def test_recent_context_all_events_and_suffix(tokenizer):
+    path, encoder = tokenizer
+    settings = settings_for("recent-context", path, 16384, "siliconflow")
+    assert "retrieval" not in settings and settings["recent-context"]["memory_tokens"] == 16384
+    bank = RecentContext(encoder, 16384)
+    usage = MemoryUsage()
+    query = MemoryQuery(0, "locomo", "not a search key")
+    assert bank.search(query, usage=usage) == []
+    for i, (kind, text, score) in enumerate(
+        [
+            ("session", "earliest", None),
+            ("qa", "incorrect", 0),
+            ("execution", "latest", 1),
+            ("session", "future", None),
+        ]
+    ):
+        bank.update(
+            MemoryEvent(
+                i, "db" if i == 2 else "locomo", kind, [dict(role="user", content=text)], score
+            ),
+            usage=usage,
+        )
+    items = bank.search(MemoryQuery(3, "locomo", "earliest"), usage=usage)
+    assert items == bank.search(MemoryQuery(3, "db", "latest"), usage=usage)
+    assert pack_memory(items, encoder, 16384, {}, recent=True) == (
+        "[locomo session]\nearliest\n\n[locomo qa feedback=0]\nuser: incorrect"
+        "\n\n[db execution feedback=1]\nuser: latest"
+    )
+    record = {}
+    assert pack_memory(items, encoder, 6, record, recent=True) == (
+        "incorrect\n\n[db execution feedback=1]\nuser: latest"
+    )
+    assert record["read_positions"] == [1, 2]
+    assert [x["injected"] for x in record["retrieval"]] == [False, True, True]
+    assert [x["truncated"] for x in record["retrieval"]] == [False, True, False]
+    assert usage.embedding_calls == usage.llm_calls == usage.rerank_calls == 0
+    assert all("vector" not in e for e in bank.entries)
+
+
+def test_recent_online_uses_newest_text_on_resume(tokenizer, tmp_path, monkeypatch):
+    path, _ = tokenizer
+    events = []
+    for i in range(5):
+        events.append(dict(kind="session", session=i, text=f"older text 最近 {i}"))
+        events.append(dict(kind="qa", question="older", qa_id=str(i)))
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps(dict(task="balanced-5", seed=1, history=6, events=events)))
+    seen = []
+
+    def answer(*args, **kwargs):
+        seen.append(kwargs["memory"])
+        return dict(result="reply", exit_code=0, is_error=False)
+
+    monkeypatch.setattr(event_module, "run_claude", answer)
+    monkeypatch.setattr(RetrievalMemory, "embed", lambda *a: pytest.fail("unexpected embedding"))
+    kwargs = dict(
+        memory="recent-context",
+        model="test",
+        resume_dir=tmp_path / "run",
+        tokenizer=path,
+        memory_tokens=2,
+        embedding_backend="siliconflow",
+    )
+    runner.run_stream(plan, tmp_path, None, **kwargs)
+    runner.run_stream(plan, tmp_path, None, **kwargs)
+    assert seen == [f"最近 {i}" for i in range(5)]
+    with pytest.raises(ValueError, match="Different plan"):
+        runner.run_stream(plan, tmp_path, None, **dict(kwargs, memory_tokens=3))
+
+
+def test_recent_context_16k(tokenizer):
+    _, encoder = tokenizer
+    bank = RecentContext(encoder, 16384)
+    usage = MemoryUsage()
+    text = " ".join(str(i) for i in range(20000))
+    bank.update(MemoryEvent(0, "locomo", "session", [{"content": text}]), usage=usage)
+    all_text = "\n\n".join(e["content"] for e in bank.entries)
+    items = bank.search(MemoryQuery(1, "os", "0"), usage=usage)
+    record = {}
+    payload = pack_memory(items, encoder, 16384, record, recent=True)
+    assert record["injected_tokens"] == len(encoder.encode(payload).ids) == 16384
+    assert all_text.endswith(payload) and payload.endswith("19999")
+    assert record["truncated"] and items[-1].chunk == 39
+
+
+def test_recent_byte_boundary():
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from agentmemorybench.memories.base import MemoryItem
+
+    encoder = Tokenizer(
+        models.BPE({c: i for i, c in enumerate(pre_tokenizers.ByteLevel.alphabet())}, [])
+    )
+    encoder.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    record = {}
+    items = [MemoryItem("abc你好", (1,))]
+    assert pack_memory(items, encoder, 4, record, recent=True) == "好"
+    assert record["injected_tokens"] == 3 and record["read_positions"] == [1]
 
 
 def test_index_keys_feedback_and_cross_domain_recall(tokenizer):

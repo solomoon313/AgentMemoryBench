@@ -320,6 +320,39 @@ It yields a search callable bound to that cutoff, or the published skill
 directory for XSkill. Use a fresh view per replay target. The view exposes
 no update hook. Replay sampling and scoring are separate from snapshot capture.
 
+### RecentContext-16K
+
+Use `--memory recent-context` with the default 16,384-token budget. The
+method stores every visible session, QA and execution, including failures,
+using the same 512-token chunks and feedback labels as Chunk-level RAG.
+It takes the chronological suffix, counting separators and labels against
+the budget. The oldest visible chunk can start mid-text. It ignores the
+query and makes no embedding, reranker or memory LLM requests. QA still
+uses the normal judge. B2 selects up to eight chunks, so the two methods
+can inject different amounts of text.
+
+Use a separate destination and a frozen source of the desired size. For the
+paired six-stream run, use the existing Mem0 Stage 2 plans (histories 2 and
+6, three seeds). This copies task manifests and references only. Start with
+`--plan-only`, verify six streams, then repeat without that flag to run.
+
+```bash
+base=/mnt/data/AgentMemoryBench/outputs/qwen38-27b
+src="$base/online/fixed/memory-Qwen3.5-9B/mem0/stage2"
+dest="$base/online/fixed/baselines/recent-context"
+bash scripts/run.sh stage2 --memory recent-context --plans-from "$src" --output "$dest" --plan-only
+# After the source run finishes, verify the five frozen points per stream.
+python -m scripts.snapshots "$dest/stage2"
+bash scripts/run.sh replay --memory recent-context --source "$dest/stage2" --output "$base/replay/fixed/baselines" --full --plan-only
+```
+
+Stage 1 and Single use the same method name. For Single, point
+`--plans-from` at a frozen Stage 1 suite. Repeat the original command to
+resume. Replay restores the prefix at each snapshot, including events after
+the original target. Candidate logs contain only the tail window considered
+for packing. `recent_offset_chars` records the dropped prefix within that
+window when clipped. Read positions identify the chunks actually injected.
+
 ### E8 read-only replay
 
 After snapshot verification, point the launcher at a completed online suite.

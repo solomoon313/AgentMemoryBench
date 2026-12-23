@@ -34,7 +34,7 @@ def context(run):
     return StreamContext(run, [], None, "local", None, {}, run, 16384)
 
 
-@pytest.mark.parametrize("memory", ["none", "streamicl", "chunk-rag"])
+@pytest.mark.parametrize("memory", ["none", "streamicl", "chunk-rag", "recent-context"])
 def test_capture_resume_backfill(tmp_path, monkeypatch, memory):
     from tokenizers import Tokenizer, models
 

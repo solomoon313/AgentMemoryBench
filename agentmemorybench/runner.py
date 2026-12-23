@@ -145,7 +145,13 @@ def run_stream(
                 if current.kind in ("qa", "execution"):
                     agent = {**config, "skills_dir": bank.skills_dir}
             else:
-                recall = partial(current.recall, bank=bank, encoder=encoder, budget=memory_tokens)
+                recall = partial(
+                    current.recall,
+                    bank=bank,
+                    encoder=encoder,
+                    budget=memory_tokens,
+                    recent=method.access == "recent",
+                )
             current.prepare(
                 recall,
                 agent,

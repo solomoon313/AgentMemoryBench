@@ -183,7 +183,8 @@ def test_read_only_replay_resume(tmp_path, monkeypatch):
         replay.main()
 
 
-def test_probe_logs_only_frozen_candidates(tmp_path, monkeypatch):
+@pytest.mark.parametrize("memory", ["streamicl", "recent-context"])
+def test_probe_logs_only_frozen_candidates(tmp_path, monkeypatch, memory):
     from agentmemorybench.memories.retrieval import RetrievalMemory
     from agentmemorybench.memories.runtime import StreamContext
 
@@ -192,7 +193,7 @@ def test_probe_logs_only_frozen_candidates(tmp_path, monkeypatch):
         task="balanced-5",
         seed=1,
         history=6,
-        memory="streamicl",
+        memory=memory,
         model="test",
         events=events,
         effort="medium",
@@ -212,11 +213,17 @@ def test_probe_logs_only_frozen_candidates(tmp_path, monkeypatch):
     monkeypatch.setattr(RetrievalMemory, "embed", lambda self, texts, usage: [[1.0]])
     answer = Mock(return_value=dict(exit_code=0, is_error=False, result="response"))
     monkeypatch.setattr(event, "run_claude", answer)
-    ctx = StreamContext(tmp_path, [], None, "local", None, spec, tmp_path, 16384)
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    encoder = Tokenizer(models.WordLevel({"?": 0}, unk_token="?"))
+    encoder.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    budget = 3 if memory == "recent-context" else 16384
+    ctx = StreamContext(tmp_path, [], encoder, "local", None, spec, tmp_path, budget)
     row = replay.probe(
         ctx, 40, 0, tmp_path / "results", None, lambda *a, **kw: dict(llm_score=1), 0
     )
-    assert answer.call_args.kwargs["memory"] == "entry 0\n\nentry 1"
+    expected = "0\n\nentry 1" if memory == "recent-context" else "entry 0\n\nentry 1"
+    assert answer.call_args.kwargs["memory"] == expected
     assert [e["content"] for e in row["candidates"]] == ["entry 0", "entry 1"]
     assert row["record"]["read_positions"] == [0, 1]
 

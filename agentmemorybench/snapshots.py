@@ -12,7 +12,7 @@ from zipfile import ZipFile
 from .memories.registry import METHODS
 from .memories.runtime import StreamContext
 
-INDEXED = {"streamicl", "chunk-rag", "awm"}
+INDEXED = {"streamicl", "chunk-rag", "recent-context", "awm"}
 ARCHIVED = {"mem0", "everos", "reme", "xskill"}
 
 

@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 method=${1:-base}
 case "$method" in
-    base|none|streamicl|chunk-rag|awm)
+    base|none|streamicl|chunk-rag|recent-context|awm)
         bash scripts/setup_base.sh
         source .venv/bin/activate
         exec bash scripts/setup_judge.sh

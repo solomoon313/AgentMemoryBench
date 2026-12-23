@@ -28,6 +28,13 @@ def history_text(event: MemoryEvent) -> str:
     return "\n".join(lines)
 
 
+def history_label(event: MemoryEvent) -> str:
+    label = f"{event.task} {event.kind}"
+    if event.feedback is not None:
+        label += f" feedback={event.feedback:g}"
+    return f"[{label}]\n"
+
+
 class RetrievalMemory:
     """One cosine index per stream shared by all domains."""
 
@@ -72,16 +79,14 @@ class RetrievalMemory:
     def update(self, event: MemoryEvent, *, usage: MemoryUsage) -> None:
         units = list(self.units(event, history_text(event)))
         vectors = self.embed([key for key, _, _ in units], usage)
-        label = f"{event.task} {event.kind}"
-        if event.feedback is not None:
-            label += f" feedback={event.feedback:g}"
+        label = history_label(event)
         for (_, text, chunk), vector in zip(units, vectors, strict=True):
             self.entries.append(
                 dict(
                     position=event.position,
                     chunk=chunk,
                     vector=vector,
-                    content=f"[{label}]\n{text}",
+                    content=label + text,
                 )
             )
         usage.actual_writes = len(units)

@@ -59,7 +59,8 @@ def test_freeze_once(tmp_path, monkeypatch, suite, streams, targets):
 
 
 @pytest.mark.skipif(not PUBLIC.exists(), reason="Run scripts/setup_judge.sh")
-def test_single_from_stage1(tmp_path, monkeypatch):
+@pytest.mark.parametrize("memory", ["none", "recent-context"])
+def test_single_from_stage1(tmp_path, monkeypatch, memory):
     indices = Mock(side_effect=[list(range(n)) for n in (300, 144, 150, 109, 200)])
     monkeypatch.setattr(batch.Controller, "get_indices", indices)
     args = ["--output", str(tmp_path), "--plan-only"]
@@ -67,7 +68,7 @@ def test_single_from_stage1(tmp_path, monkeypatch):
     batch.main()
     source = tmp_path / "stage1"
     original = (source / "batch.json").read_bytes()
-    sys.argv = ["batch", "single", *args, "--plans-from", str(source)]
+    sys.argv = ["batch", "single", *args, "--plans-from", str(source), "--memory", memory]
     batch.main()
     batch.main()
     assert indices.call_count == 5 and (source / "batch.json").read_bytes() == original

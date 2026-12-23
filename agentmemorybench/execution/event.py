@@ -29,11 +29,11 @@ class Event:
         self.cli = self.score = None
         self.messages = []
 
-    def recall(self, text, *, bank, encoder, budget):
+    def recall(self, text, *, bank, encoder, budget, recent=False):
         before = time.monotonic()
         items = bank.search(MemoryQuery(self.position, self.task, text), usage=self.search)
         self.record["search_elapsed_s"] = round(time.monotonic() - before, 6)
-        return pack_memory(items, encoder, budget, self.record)
+        return pack_memory(items, encoder, budget, self.record, recent=recent)
 
     def restore(self, path):
         state = json.loads(path.read_text(encoding="utf-8"))

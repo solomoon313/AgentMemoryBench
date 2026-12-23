@@ -15,6 +15,7 @@ from .base import SearchMemory, SkillMemory
 from .chunk_rag.memory import CHUNK_TOKENS, ChunkRAG
 from .everos import memory as everos
 from .mem0 import memory as mem0
+from .recent_context import open_recent
 from .reme import memory as reme
 from .streamicl.memory import StreamICL
 from .xskill import memory as xskill
@@ -22,7 +23,7 @@ from .xskill import memory as xskill
 
 @dataclass(frozen=True)
 class Method:
-    access: Literal["none", "retrieval", "skill", "playbook"]
+    access: Literal["none", "retrieval", "skill", "playbook", "recent"]
     open: Callable[[runtime.StreamContext], AbstractContextManager[SearchMemory | SkillMemory]]
     _: KW_ONLY
     top_k: int | None = None
@@ -36,11 +37,21 @@ class Method:
 
     @property
     def uses_budget(self):
-        return self.access in {"retrieval", "playbook"}
+        return self.access in {"retrieval", "playbook", "recent"}
 
 
 METHODS = {
     "none": Method("none", runtime.open_none),
+    "recent-context": Method(
+        "recent",
+        open_recent,
+        options=dict(
+            protocol="recent-context-v1",
+            chunk_tokens=CHUNK_TOKENS,
+            write_policy="all",
+            truncation_policy="chronological_suffix",
+        ),
+    ),
     "streamicl": Method(
         "retrieval",
         lambda ctx: ctx.index(StreamICL),
@@ -191,7 +202,7 @@ def settings_for(memory, tokenizer, memory_tokens, embedding_backend):
         return settings
     if not tokenizer or memory_tokens < 1:
         raise ValueError("Retrieval requires --tokenizer and positive --memory-tokens")
-    if method.access == "playbook":
+    if method.access in {"playbook", "recent"}:
         settings[memory].update(
             memory_tokens=memory_tokens, tokenizer_sha256=sha256(tokenizer.read_bytes()).hexdigest()
         )

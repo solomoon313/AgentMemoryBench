@@ -71,7 +71,7 @@ def main():
         )
     if args.suite == "check":
         if not method.role or flags:
-            parser.error("Use smoke for B0-B2. check takes no batch flags.")
+            parser.error("Use smoke for baselines without a memory LLM. check takes no batch flags.")
         if args.memory == "xskill":
             os.execl(
                 str(py),

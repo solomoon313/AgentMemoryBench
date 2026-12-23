@@ -54,7 +54,13 @@ def probe(ctx, mark, pos, dest, controller, grade, retries):
                 items = view(MemoryQuery(pos, current.task, text), usage=current.search)
                 current.record["search_elapsed_s"] = monotonic() - start
                 candidates[:] = [asdict(x) for x in items]
-                return pack_memory(items, ctx.encoder, ctx.memory_tokens, current.record)
+                return pack_memory(
+                    items,
+                    ctx.encoder,
+                    ctx.memory_tokens,
+                    current.record,
+                    recent=METHODS[spec["memory"]].access == "recent",
+                )
 
         current.prepare(
             recall, config, controller, dest, grade, StringIO(), persist=False, first=False
