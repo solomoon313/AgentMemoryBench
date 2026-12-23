@@ -303,3 +303,63 @@ def test_online_evolution(tmp_path, monkeypatch):
 
 if __name__ == "__main__":
     scripted_worker()
+
+
+@pytest.mark.parametrize("prior", [0, 5, 6])
+def test_edit_recovery(tmp_path, monkeypatch, prior):
+    from zipfile import ZipFile
+    from agentmemorybench.memories.xskill.memory import exhausted_reads
+
+    monkeypatch.setenv(siliconflow.key_name("XSkill"), "stub")
+    raw = (Path(__file__).parent / "fixtures/xskill_sql.jsonl").read_text(encoding="utf8")
+    raw += "\n" + "\n".join(
+        line.replace("tool_0", "tool_2") for line in raw.splitlines() if "tool_0" in line
+    )
+    path = tmp_path / "raw.jsonl"
+    path.write_text(raw, encoding="utf8")
+    store = tmp_path / "xskill"
+    store.mkdir()
+    with ZipFile(store / "slot-1.zip", "w") as z:
+        z.writestr("completed", "1")
+        z.writestr("main.json", '["sql-extrema"]')
+        z.writestr("skills/sql-extrema/SKILL.md", "existing")
+    name = "traj_000001"
+
+    def log(i, tool="read_traj"):
+        (store / f"{name}.{i}.calls.jsonl").write_text(
+            json.dumps(dict(stage="edit", tools=[tool], requested=64, limit=64, final=True))
+        )
+
+    for i in range(prior):
+        log(i)
+    ctx = SimpleNamespace(run=tmp_path, slots=None, completed=[None], plan=dict(model="test-agent"))
+    event = MemoryEvent(1, "locomo", "qa", [], 0, native_log=path)
+    usage = MemoryUsage()
+    seen = []
+    with closing(XSkill(ctx)) as bank:
+
+        def learn(name):
+            body = (bank.root / "trajectories" / (name + ".md")).read_text(encoding="utf8")
+            seen.append(body.count("VIOLET-73"))
+            if prior == 5 and len(seen) == 1:
+                log(5)
+                return dict(
+                    error="RuntimeError: Skill edit did not commit: sql-extrema", tokens=[[10, 3]]
+                )
+            info = dict(tokens=[[11, 2]], published=[], metrics={})
+            (bank.root / "result.json").write_text(json.dumps(info))
+            return info
+
+        monkeypatch.setattr(bank, "_learn", learn)
+        metrics = bank.update(event, usage=usage)
+        assert seen == {0: [2], 5: [2, 1], 6: [1]}[prior]
+        assert usage.llm_calls == len(seen)
+        assert metrics == bank.update(event, usage=MemoryUsage())
+        assert path.read_text(encoding="utf8") == raw
+        if prior:
+            assert metrics["xskill_collapsed_skill_bodies"] == 1
+            assert metrics["xskill_recovery_tokens"] == 13
+            log(5, "write_file")
+            assert not exhausted_reads(store, name)
+        else:
+            assert not metrics

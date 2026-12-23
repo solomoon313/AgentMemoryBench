@@ -75,7 +75,11 @@ NOOP = dict(reasoning="Nothing new", operations=[])
     [
         (role, finish, broken)
         for role in ("reflect", "curate")
-        for finish, broken in [("length", '{"a":'), ("stop", '{"a":1' + " \n" * 160)]
+        for finish, broken in [
+            ("length", '{"a":'),
+            ("length", '{"a":' + " " * 4085),
+            ("stop", '{"a":1' + " \n" * 160),
+        ]
     ]
     + [
         ("reflect", "stop", {"reasoning": "Only a short explanation"}),
@@ -83,7 +87,8 @@ NOOP = dict(reasoning="Nothing new", operations=[])
         ("reflect", "stop", {"bullet_tags": None}),
     ],
 )
-def test_vllm_recovery_is_per_call(adapter, monkeypatch, role, finish, broken):
+@pytest.mark.parametrize("failures", [1, 2])
+def test_vllm_recovery_is_per_call(adapter, monkeypatch, role, finish, broken, failures):
     import openai
     from agentmemorybench.execution.retry import run_stage
     from agentmemorybench.services import MEMORY
@@ -95,7 +100,7 @@ def test_vllm_recovery_is_per_call(adapter, monkeypatch, role, finish, broken):
     requests = []
     outputs = [REFLECT, NOOP, REFLECT, ADD]
     index = int(role == "curate")
-    outputs.insert(index, broken)
+    outputs[index:index] = [broken] * failures
 
     def create(**kw):
         requests.append(kw)
@@ -133,20 +138,21 @@ def test_vllm_recovery_is_per_call(adapter, monkeypatch, role, finish, broken):
             position=0,
             total_events=3,
             progress=None,
-            retries=1,
+            retries=failures,
             global_pause=None,
         )
-        assert usage.llm_calls == 3 and usage.actual_writes == 0
-        assert metrics == {"ace_fallback_calls": 1, "ace_fallback_tokens": 17}
+        assert usage.llm_calls == 2 + failures and usage.actual_writes == 0
+        assert metrics == {"ace_fallback_calls": failures, "ace_fallback_tokens": 17 * failures}
         assert bank.update(event, usage=MemoryUsage()) == metrics
         clean = bank.update(replace(event, position=1), usage=MemoryUsage())
         assert clean == {"ace_fallback_calls": 0, "ace_fallback_tokens": 0}
     assert requests[index]["messages"] == requests[index + 1]["messages"]
-    assert len(requests) == 5
+    assert len(requests) == 4 + failures
     for i, req in enumerate(requests):
         expected = {"chat_template_kwargs": {"enable_thinking": False}}
-        if i == index + 1:
-            expected["repetition_penalty"] = 1.05
+        if index < i <= index + failures:
+            escalate = i == index + 2 and role == "reflect"
+            expected["repetition_penalty"] = 1.10 if escalate else 1.05
         assert req["extra_body"] == expected
         assert req["max_tokens"] == 4096
 

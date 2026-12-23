@@ -148,3 +148,19 @@ def test_no_character_caps():
     assert md.count(text) == 6
     assert meta["tool_calls"][0]["output"] == text
     assert "Environment Feedback" not in md
+
+
+def test_repeated_bodies_keep_calls_and_changed_content():
+    repeat = "\n".join(
+        line.replace("tool_0", "tool_2") for line in RAW.splitlines() if "tool_0" in line
+    )
+    changed = repeat.replace("tool_2", "tool_3").replace("VIOLET-73", "ORANGE-22")
+    raw = "\n".join([RAW, repeat, changed])
+    full, original = convert(raw, published={"sql-extrema"})
+    compact, meta = convert(raw, published={"sql-extrema"}, collapse_repeats=True)
+    assert full.count("VIOLET-73") == 2 and compact.count("VIOLET-73") == 1
+    assert "ORANGE-22" in compact and "identical to call tool_0" in compact
+    assert meta["skill_calls"] == original["skill_calls"]
+    assert meta["collapsed_skill_bodies"] == 1
+    assert compact.count("Launching skill: sql-extrema") == 3
+    assert convert(raw, published=set(), collapse_repeats=True) == convert(raw, published=set())

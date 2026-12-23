@@ -12,7 +12,8 @@ from agentmemorybench.memories.everos.memory import EverOS, timeline, candidates
 from agentmemorybench.memories import retrieval
 
 
-def test_profile_update_host_date(capsys):
+@pytest.mark.parametrize("action", ["add", "update"])
+def test_profile_update_host_date(capsys, action):
     pytest.importorskip("everos")
     from unittest.mock import AsyncMock
     from everalgo.user_memory.profile._replies import _UpdateOutput
@@ -27,7 +28,10 @@ def test_profile_update_host_date(capsys):
         return_value=SimpleNamespace(model="test", choices=[choice], usage=None)
     )
     data = dict(category="hobby", evidence="quote", description="fact")
-    ops = [dict(action="update", index=i, type="explicit_info", data=data) for i in range(5)]
+    ops = [dict(action=action, type="explicit_info", data=data) for _ in range(5)]
+    if action == "update":
+        for i, op in enumerate(ops):
+            op["index"] = i
     valid = json.dumps(dict(operations=ops))
 
     async def check():

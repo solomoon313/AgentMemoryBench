@@ -82,7 +82,10 @@ def install_profile_repair(profile):
                 for e in exc.__cause__.errors(include_input=False)
                 if e["type"] == "extra_forbidden"
                 and e["loc"][0] == "operations"
-                and e["loc"][2:] == ("update", "data", "_EpisodeExplicitItem", "observed_at")
+                and e["loc"][2:] in (
+                    ("add", "data", "_EpisodeExplicitItem", "observed_at"),
+                    ("update", "data", "_EpisodeExplicitItem", "observed_at"),
+                )
             ]
             if not indices:
                 raise

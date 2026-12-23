@@ -46,7 +46,8 @@ class ACE:
             max_retries=0,
         )
         self.retry_call = None
-        self.penalized = False
+        self.penalty = None
+        self.retry_penalty = RETRY_PENALTY
         self.metrics = dict.fromkeys(RECOVERY_FIELDS, 0)
         if MEMORY:
             # The pinned ACE adapter supplies SiliconFlow's thinking flag.
@@ -54,8 +55,8 @@ class ACE:
 
             def configured(**kwargs):
                 kwargs["extra_body"] = thinking_off(MEMORY["provider"])
-                if self.penalized:
-                    kwargs["extra_body"]["repetition_penalty"] = RETRY_PENALTY
+                if self.penalty:
+                    kwargs["extra_body"]["repetition_penalty"] = self.penalty
                 response = create(**kwargs)
                 self.finish = response.choices[0].finish_reason
                 return response
@@ -100,7 +101,7 @@ class ACE:
         from openai import APIStatusError
 
         call_id = kwargs["call_id"]
-        self.penalized = self.retry_call == call_id
+        self.penalty = self.retry_penalty if self.retry_call == call_id else None
         self.finish = None
         with self.slots if self.slots is not None else nullcontext():
             try:
@@ -108,26 +109,28 @@ class ACE:
             except APIStatusError as exc:
                 siliconflow.check_account_error(exc, "ACE")
                 raise
+        self.retry_penalty = RETRY_PENALTY
         usage.add_llm(info["prompt_num_tokens"], info["response_num_tokens"])
-        if self.penalized:
+        if self.penalty:
             self.metrics["ace_fallback_calls"] += 1
             self.metrics["ace_fallback_tokens"] += (
                 info["prompt_num_tokens"] + info["response_num_tokens"]
             )
-            print(f"ACE {call_id} fallback repetition_penalty={RETRY_PENALTY}", flush=True)
+            print(f"ACE {call_id} fallback repetition_penalty={self.penalty}", flush=True)
         if MEMORY.get("provider") == "vllm":
             text = info["response"]
-            if self.finish == "length" or (
-                len(text) >= 256 and sum(c.isspace() for c in text) >= 0.9 * len(text)
-            ):
+            whitespace_loop = len(text) >= 256 and sum(c.isspace() for c in text) >= 0.9 * len(text)
+            if self.finish == "length" or whitespace_loop:
                 try:
                     json.loads(text)
                 except json.JSONDecodeError as exc:
                     self.retry_call = call_id
+                    if self.penalty and call_id.startswith("reflect_"):
+                        self.retry_penalty = 1.10
                     raise RuntimeError(
                         f"ACE {call_id} invalid JSON (finish={self.finish}, "
                         f"output_tokens={info['response_num_tokens']}, offset={exc.pos}); "
-                        f"retry repetition_penalty={RETRY_PENALTY}"
+                        f"retry repetition_penalty={self.retry_penalty}"
                     ) from exc
         self.retry_call = None
         return output, info
@@ -179,6 +182,8 @@ class ACE:
             if not isinstance(data, dict) or not isinstance(data.get("bullet_tags"), list):
                 if MEMORY.get("provider") == "vllm":
                     self.retry_call = f"reflect_{i}"
+                    if self.penalty:
+                        self.retry_penalty = 1.10
                 raise RuntimeError("ACE Reflector response lacks bullet_tags")
             # Never credit IDs copied from examples, omitted by the budget or invented.
             tags = [

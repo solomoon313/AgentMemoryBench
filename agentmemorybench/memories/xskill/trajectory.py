@@ -75,6 +75,7 @@ def convert(
     view: str = "online",
     reward: float | None = None,
     published: set[str] | None = None,
+    collapse_repeats: bool = False,
 ):
     """Filter only the learning copy. Without a catalog, preserve the full trace."""
     if view not in ("online", "A", "B", "C", "D"):
@@ -82,6 +83,8 @@ def convert(
     events = (json.loads(line) for line in raw.split("\n") if line.strip())
     skills = {}
     receipts = {}
+    seen = {}
+    collapsed = 0
     kept = []
     for event in events:
         content = event.get("message", {}).get("content")
@@ -97,6 +100,13 @@ def convert(
                 ):
                     skills[source]["body_filtered"] = True
                     continue
+                if collapse_repeats and not result.get("is_error") and content:
+                    key = (skills[source]["name"], json.dumps(content, sort_keys=True))
+                    if key in seen and seen[key] != source:
+                        content = f"[Repeated Skill body, identical to call {seen[key]}]"
+                        collapsed += 1
+                    else:
+                        seen[key] = source
                 if isinstance(content, str):
                     content = [dict(type="text", text=content)]
                 if isinstance(result["content"], str):
@@ -139,6 +149,8 @@ def convert(
                 if c["name"] and c["success"] and c["body_seen"]
             )
         )
+    if collapsed:
+        meta["collapsed_skill_bodies"] = collapsed
     if reward is not None:
         md += f"\n## Environment Feedback\n\nReward: {reward:g}\n"
         meta["reward"] = reward

@@ -44,8 +44,37 @@ def progress_file(run):
     return Path(gettempdir()) / f"amb-xskill-{key}.jsonl"
 
 
+def exhausted_reads(store, name):
+    """Only recover after the original DSW run (one attempt + five retries)."""
+    logs = sorted(store.glob(f"{name}.*.calls.jsonl"))
+    if len(logs) < 6:
+        return False
+    for log in logs[-6:]:
+        rows = [json.loads(line) for line in log.read_text(encoding="utf8").splitlines() if line]
+        if not rows or rows[-1]["stage"] != "edit":
+            return False
+        last = rows[-1]
+        if (
+            not last["final"]
+            or last["requested"] < LIMITS["edit"]
+            or last["limit"] != LIMITS["edit"]
+        ):
+            return False
+        tools = {t for row in rows if row["stage"] == "edit" for t in row["tools"]}
+        if "read_traj" not in tools or tools - {
+            "read_traj",
+            "skill_read",
+            "atom_task_read",
+            "read_file",
+            "read_skill_tasks",
+        }:
+            return False
+    return True
+
+
 class XSkill:
     def __init__(self, ctx):
+        self.first_pending = len(ctx.completed)
         self.slots = ctx.slots
         self.model = MEMORY.get("model", ctx.plan["model"])
         self.key = siliconflow.api_key("XSkill")
@@ -102,6 +131,32 @@ class XSkill:
             )
         published = {p.name for p in self.skills_dir.iterdir() if (p / "SKILL.md").is_file()}
         md, meta = convert(raw, reward=event.feedback, published=published)
+
+        def collapsed_copy():
+            if len(meta["skill_calls"]) < 2 or not exhausted_reads(self.store, name):
+                return None
+            compact, audit = convert(
+                raw, reward=event.feedback, published=published, collapse_repeats=True
+            )
+            if audit.get("collapsed_skill_bodies"):
+                return compact, audit
+
+        # Resume can already have all six failed calls on disk.
+        if i == self.first_pending:
+            md, meta = collapsed_copy() or (md, meta)
+        try:
+            return self._apply(i, name, md, meta, source, usage, receipt)
+        except RuntimeError as exc:
+            if meta.get("collapsed_skill_bodies") or not str(exc).startswith(
+                "RuntimeError: Skill edit did not commit:"
+            ):
+                raise
+            recovery = collapsed_copy()
+            if not recovery:
+                raise
+            return self._apply(i, name, *recovery, source, usage, receipt)
+
+    def _apply(self, i, name, md, meta, source, usage, receipt):
         meta["source"] = source
         if not meta.get("query"):
             raise ValueError("XSkill trajectory has no user request")
@@ -119,6 +174,17 @@ class XSkill:
                 raise siliconflow.AccountPaused(info["account_error"])
             if info.get("error"):
                 raise RuntimeError(info["error"])
+            if collapsed := meta.get("collapsed_skill_bodies"):
+                info["metrics"].update(
+                    xskill_collapsed_skill_bodies=collapsed,
+                    xskill_recovery_calls=len(info["tokens"]),
+                    xskill_recovery_tokens=sum(sum(pair) for pair in info["tokens"])
+                    if all(None not in pair for pair in info["tokens"])
+                    else None,
+                )
+                (self.root / "result.json").write_text(
+                    json.dumps(info, ensure_ascii=False), encoding="utf8"
+                )
             usage.actual_writes = len(info["published"])
             before = time.monotonic()
             for suffix in (".md", ".json"):
