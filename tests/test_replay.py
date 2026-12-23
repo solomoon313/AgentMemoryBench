@@ -236,6 +236,31 @@ def test_full_panel(n, expected):
         assert r["forgetting"] == r["bwt"] == 0
 
 
+def test_historical_b0_retest_matches_ids(monkeypatch, tmp_path):
+    from scripts import audit_b0_retest as audit
+
+    def records(run):
+        old = "stage1" in run.parts
+        return dict(model="same"), [
+            dict(kind="session"),
+            dict(kind="qa", position=1, qa_id="q", reward=int(old)),
+            dict(kind="execution", position=2, task="os-std", index=22, reward=int(not old)),
+        ]
+
+    monkeypatch.setattr(audit, "records", records)
+    assert audit.compare(tmp_path) == {("qa", 1, 0): 6, ("execution", 0, 1): 6}
+
+    def mismatch(run):
+        spec, rows = records(run)
+        if "stage1" in run.parts:
+            rows[-1]["index"] = 23
+        return spec, rows
+
+    monkeypatch.setattr(audit, "records", mismatch)
+    with pytest.raises(ValueError, match="Unmatched"):
+        audit.compare(tmp_path)
+
+
 def test_paired_intervals_cluster_repeated_tasks():
     cases = [
         dict(

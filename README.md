@@ -381,6 +381,12 @@ round, while snapshot identifies the actual memory cutoff. Compare matched
 panels with the same number of repeats. This measures apparent drift under
 fixed memory, including agent, retrieval, environment and judge variability.
 
+`python -m scripts.audit_b0_retest "$base"` reads existing B012 outcomes.
+It pairs each Stage 2 execution with its Stage 1 domain at the same position.
+QA uses the DB stream as a fixed reference. Inspect protocol differences and
+confirm runs were independent before interpreting disagreement. Two-run
+disagreement does not estimate five-round peak selection bias.
+
 ### Batch results
 
 At batch end, `summary.csv` lists one row per stream. Only streams with
