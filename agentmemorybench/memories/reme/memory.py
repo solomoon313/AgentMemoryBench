@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -92,7 +93,7 @@ def provider_parameters(kw, llm):
         kw["encoding_format"] = "float"
 
 
-def validate_reply(answer):
+def validate_reply(answer, job=None):
     choice = answer.choices[0]
     message = choice.message
     if not message.tool_calls and not (message.content or "").strip():
@@ -102,6 +103,18 @@ def validate_reply(answer):
             f"reasoning_chars={len(getattr(message, 'reasoning', None) or getattr(message, 'reasoning_content', None) or '')}, "
             f"extra_fields={sorted(message.model_extra or {})})"
         )
+
+    # AutoDream occasionally stops just after closing its units array.
+    if job == "auto_dream" and choice.finish_reason == "stop" and not message.tool_calls:
+        text = message.content.strip()
+        if text.startswith('{"units"') and text.endswith("]"):
+            try:
+                obj = json.loads(text + "}")
+            except json.JSONDecodeError:
+                return  # Leave other malformed replies to ReMe's native retry.
+            if list(obj) == ["units"] and isinstance(obj["units"], list):
+                message.content += "}"
+                print("ReMe auto_dream repaired missing closing brace", file=sys.stderr)
 
 
 class ReMe:
@@ -195,10 +208,11 @@ class ReMe:
                 resource,
                 llm=llm,
                 configure=provider_parameters,
-                validate=validate_reply if llm else None,
+                validate=(lambda answer: validate_reply(answer, self._job_name)) if llm else None,
             )
 
     def _job(self, name, **kwargs):
+        self._job_name = name
         self.failure = None
         result = self.loop.run(self.app.run_job(name, **kwargs))
         if self.failure:

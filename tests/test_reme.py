@@ -57,6 +57,26 @@ def test_empty_reply_is_not_an_intentional_skip():
     validate_reply(response)
 
 
+@pytest.mark.parametrize("job,finish,tools,text,repair", [
+    ("auto_dream", "stop", [], '{"units":[{"name":"game"}]', True),
+    ("auto_dream", "stop", [], '{"units":[]}', False),
+    ("auto_dream", "stop", [], '{"units":[bad]', False),
+    ("auto_dream", "stop", [], '{"other":[]', False),
+    ("auto_dream", "stop", [], '{"units":[],"other":[]', False),
+    ("auto_dream", "length", [], '{"units":[]', False),
+    ("auto_dream", "stop", [1], '{"units":[]', False),
+    ("auto_memory", "stop", [], '{"units":[]', False),
+])
+def test_dream_missing_brace(job, finish, tools, text, repair):
+    from types import SimpleNamespace
+    from agentmemorybench.memories.reme.memory import validate_reply
+
+    msg = SimpleNamespace(content=text, tool_calls=tools)
+    choice = SimpleNamespace(finish_reason=finish, message=msg)
+    validate_reply(SimpleNamespace(choices=[choice]), job)
+    assert msg.content == text + ("}" if repair else "")
+
+
 def test_phase_costs_and_reports(tmp_path, monkeypatch):
     import csv
     from collections import Counter
