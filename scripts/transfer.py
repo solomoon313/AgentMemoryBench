@@ -179,7 +179,7 @@ def main():
     ap.add_argument("--verified", type=Path, help="Native checks directory for execution probes")
     ap.add_argument("--limit", type=int)
     ap.add_argument("--calibrate-once", action="store_true",
-                    help="Development only: one No Memory trial per unique DB, OS or ALFWorld target")
+                    help="Development only: one No Memory trial per unique execution target")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--plan-only", action="store_true")
     mode.add_argument("--report-only", action="store_true")
@@ -201,8 +201,8 @@ def main():
         ap.error("Empty selection")
     contexts, jobs, manifest = plan(args, targets)
     if args.calibrate_once:
-        if args.memory != "none" or args.environment not in ("db", "os", "alfworld"):
-            ap.error("--calibrate-once requires No Memory on DB, OS or ALFWorld")
+        if args.memory != "none" or args.environment not in TASKS:
+            ap.error("--calibrate-once requires No Memory on an execution environment")
         # plan() orders by stream. Resolve cross-stream ties without consulting rewards.
         unique = {}
         for job in jobs:

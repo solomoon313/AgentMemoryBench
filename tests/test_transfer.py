@@ -60,16 +60,16 @@ def verify(row):return dict(passed=True)
 """
 
 
-def suite(root):
+def suite(root, domain="os"):
     data = root / "data"
     src = root / "stage2"
-    (data / "os").mkdir(parents=True)
-    (data / "os/native.py").write_text(ADAPTER)
+    (data / domain).mkdir(parents=True)
+    (data / domain / "native.py").write_text(ADAPTER)
     rows = [
         dict(
             target_id="os-1",
-            environment="os",
-            source_ids=["os-std/3"],
+            environment=domain,
+            source_ids=[f"{domain}-std/3"],
             prompt="new goal",
             initial={},
             reference={"answer": "never expose"},
@@ -96,9 +96,9 @@ def suite(root):
             run = src / "runs" / slug
             run.mkdir(parents=True)
             events = [dict(kind="qa", qa_id=f"q{h}")] + [
-                dict(kind="execution", task="os-std", index=i) for i in range(4)
+                dict(kind="execution", task=f"{domain}-std", index=i) for i in range(4)
             ]
-            registry[slug] = {"0": f"q{h}", **{str(i + 1): f"os-std/{i}" for i in range(4)}}
+            registry[slug] = {"0": f"q{h}", **{str(i + 1): f"{domain}-std/{i}" for i in range(4)}}
             spec = dict(
                 memory="none",
                 model="test",
@@ -283,3 +283,23 @@ def test_new_question_uses_frozen_prefix_only(tmp_path, monkeypatch, memory):
         )
         assert r["record"]["qa_id"] == "locomo-test" and r["cost"]["actual_writes"] == 0
     assert spec["events"][1]["question"] == "old"
+
+
+@pytest.mark.parametrize("domain", ["kg", "webshop"])
+def test_calibrate_late_domains(tmp_path, monkeypatch, domain):
+    data, src, _ = suite(tmp_path, domain)
+    out = tmp_path / "output"
+    monkeypatch.setattr(sys, "argv", [
+        "transfer", "--memory", "none", "--source", str(src), "--output", str(out),
+        "--data", str(data), "--model", "test", "--tokenizer", "unused",
+        "--environment", domain, "--plan-only", "--calibrate-once",
+    ])
+    transfer.main()
+    plan = json.loads((out / "calibrate-once/none" / domain / "plan.json").read_bytes())
+    assert len(plan["jobs"]) == 1
+    assert plan["jobs"][0]["mark"] == 100
+    assert plan["jobs"][0]["stream"] == "balanced-5/seed-1/locomo-2"
+    sys.argv.pop()
+    transfer.main()
+    full = json.loads((out / "none" / domain / "plan.json").read_bytes())
+    assert len(full["jobs"]) == 6
