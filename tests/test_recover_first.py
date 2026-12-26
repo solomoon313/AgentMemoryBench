@@ -76,6 +76,22 @@ def test_legacy(tmp_path, kind, budget, text):
     spec = dict(events=[{}, dict(rec, question="test")], retrieval=dict(memory_tokens=budget))
     result = recover(c, spec, tmp_path, {}, enc)
     assert result["memory"] == text and "secret" not in json.dumps(result)
+    if kind == "qa":
+        assert result["answer_check"] == "exact"
+        rec["cli"]["result"] = "\n  x\t\r\n"
+        write()
+        recovered = recover(c, spec, tmp_path, {}, enc)
+        assert recovered["answer_check"] == "outer_whitespace"
+        assert recovered["answer"] == rec["cli"]["result"]
+        rec["cli"]["result"] = "Final answer: x"
+        write()
+        with pytest.raises(ValueError, match="answer mismatch"):
+            recover(c, spec, tmp_path, {}, enc)
+        rec["cli"].update(result="x", is_error=True)
+        write()
+        with pytest.raises(ValueError, match="CLI error"):
+            recover(c, spec, tmp_path, {}, enc)
+        rec["cli"]["is_error"] = False
     rec["injected_tokens"] += 1
     write()
     with pytest.raises(ValueError, match="mismatch"):

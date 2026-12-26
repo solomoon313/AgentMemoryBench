@@ -62,9 +62,21 @@ def recover(c, spec, run, cache, encoder):
         if not rec["qa_id"] == event["qa_id"] == saved["score"]["qa_id"] == c["target_id"]:
             raise ValueError("question mismatch")
         answer = rec["cli"]["result"]
-        if answer != saved["score"]["predicted_answer"] or rec["cli"].get("is_error"):
-            raise ValueError("answer mismatch")
-        evidence = dict(question=event["question"], answer=answer, source="checkpoint_prediction")
+        if rec["cli"].get("is_error"):
+            raise ValueError("CLI error")
+        # LoCoMo-Refined 8870911 strips the CLI string in _merge_question_predictions.
+        # The separate response field can also remove answer wrappers. Do not use it here.
+        predicted = saved["score"]["predicted_answer"]
+        if not isinstance(answer, str) or not isinstance(predicted, str):
+            raise ValueError("invalid answer type")
+        if answer.strip() != predicted:
+            raise ValueError("answer mismatch after evaluator strip")
+        evidence = dict(
+            question=event["question"],
+            answer=answer,
+            answer_check="exact" if answer == predicted else "outer_whitespace",
+            source="checkpoint_prediction",
+        )
     else:
         trace = read(run / a["trace"])
         for obj in (trace, rec, event):
@@ -126,6 +138,7 @@ def main():
     args.out.mkdir(parents=True, exist_ok=False)
     print("Private output", args.out)
     counts = Counter()
+    answer_checks = Counter()
     with (args.out / "first.jsonl").open("x", encoding="utf8") as out:
         for method in ("streamicl", "chunk-rag"):
             root = args.root / method
@@ -160,6 +173,8 @@ def main():
                     row["replay_check"] = right
                     try:
                         row.update(recover(c, spec, run, cache, encoder))
+                        if c["kind"] == "qa":
+                            answer_checks[method, row["answer_check"]] += 1
                         row["first_check"] = "reconstructed"
                         row["request_changed"] = row["question"] != prompt if prompt else None
                     except (
@@ -178,6 +193,8 @@ def main():
                 print("Checked", method, slug)
     for k, n in sorted(counts.items()):
         print(*k, n)
+    for k, n in sorted(answer_checks.items()):
+        print("QA answer check", *k, n)
     print(
         "First flips",
         sum(counts.values()),
