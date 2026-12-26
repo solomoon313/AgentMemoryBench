@@ -17,17 +17,23 @@ from scripts.service_config import load_services
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("suite", choices=["check", "smoke", "stage1", "stage2", "single", "replay"])
+    parser.add_argument(
+        "suite", choices=["check", "smoke", "stage1", "stage2", "single", "replay", "transfer", "oracle-qa"]
+    )
     parser.add_argument("--config", type=Path, default=Path("configs/qwen38-27b.toml"))
     parser.add_argument("--services", type=Path, default=Path("configs/services.toml"))
-    parser.add_argument("--memory", required=True, choices=METHODS)
+    parser.add_argument("--memory", required=True, choices=[*METHODS, "oracle"])
     parser.add_argument("--output", type=Path)
     parser.add_argument("--plans-from", type=Path)
     args, flags = parser.parse_known_args()
     with args.config.open("rb") as f:
         agent = tomllib.load(f)["agent"]
     services = load_services(args.services)
-    method = METHODS[args.memory]
+    if args.memory == "oracle" and args.suite not in ("transfer", "oracle-qa"):
+        parser.error("Use transfer or oracle-qa")
+    if args.suite == "oracle-qa" and args.memory != "oracle":
+        parser.error("oracle-qa requires oracle")
+    method = METHODS["none" if args.memory == "oracle" else args.memory]
     py = Path(method.venv) / "bin/python"
     if not py.is_file():
         parser.error(f"Run bash scripts/setup.sh {args.memory} first")
@@ -50,15 +56,15 @@ def main():
     ]
     for key in ("NO_PROXY", "no_proxy"):
         os.environ[key] = ",".join(filter(None, [os.getenv(key), "localhost", "127.0.0.1", *hosts]))
-    if args.suite == "replay":
+    if args.suite in ("replay", "transfer", "oracle-qa"):
         if not args.output or args.plans_from:
-            parser.error("Replay needs --source SUITE and a separate --output directory")
+            parser.error("Evaluation needs --source SUITE and a separate --output directory")
         os.execl(
             str(py),
             str(py),
             "-u",
             "-m",
-            "scripts.replay",
+            "scripts." + args.suite.replace("-", "_"),
             "--memory",
             args.memory,
             "--model",
@@ -71,7 +77,9 @@ def main():
         )
     if args.suite == "check":
         if not method.role or flags:
-            parser.error("Use smoke for baselines without a memory LLM. check takes no batch flags.")
+            parser.error(
+                "Use smoke for baselines without a memory LLM. check takes no batch flags."
+            )
         if args.memory == "xskill":
             os.execl(
                 str(py),
