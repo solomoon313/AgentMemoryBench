@@ -178,6 +178,8 @@ def main():
     ap.add_argument("--environment", choices=["locomo", *TASKS])
     ap.add_argument("--verified", type=Path, help="Native checks directory for execution probes")
     ap.add_argument("--limit", type=int)
+    ap.add_argument("--calibrate-once", action="store_true",
+                    help="Development only: one No Memory trial per unique DB, OS or ALFWorld target")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--plan-only", action="store_true")
     mode.add_argument("--report-only", action="store_true")
@@ -198,6 +200,19 @@ def main():
     if not targets:
         ap.error("Empty selection")
     contexts, jobs, manifest = plan(args, targets)
+    if args.calibrate_once:
+        if args.memory != "none" or args.environment not in ("db", "os", "alfworld"):
+            ap.error("--calibrate-once requires No Memory on DB, OS or ALFWorld")
+        # plan() orders by stream. Resolve cross-stream ties without consulting rewards.
+        unique = {}
+        for job in jobs:
+            if job["mark"] == 100:
+                unique.setdefault(job["target_id"], job)
+        if unique.keys() != targets.keys():
+            ap.error("Missing M100 calibration targets")
+        jobs = list(unique.values())
+        manifest["calibration"] = "unique-target-m100-first-stream"
+        args.output = args.output / "calibrate-once"
     out = args.output / args.memory / (args.environment or "all")
     out.mkdir(parents=True, exist_ok=True)
     index = out / "plan.json"
@@ -325,10 +340,14 @@ def main():
         "".join(json.dumps(r) + "\n" for r in compact), encoding="utf8"
     )
     done = len(compact) == len(jobs)
-    save(
-        out / "summary.json",
-        dict(complete=done, planned=len(jobs), saved=len(compact), metrics=summarize(compact)),
-    )
+    if args.calibrate_once:
+        n = len(compact)
+        hits = sum(r["reward"] == 1 for r in compact)
+        metrics = dict(targets=n, successes=hits, strict_sr=hits / n if n else None)
+        print("Calibration strict successes", hits, "/", n, flush=True)
+    else:
+        metrics = summarize(compact)
+    save(out / "summary.json", dict(complete=done, planned=len(jobs), saved=len(compact), metrics=metrics))
     status("COMPLETED" if done else "PARTIAL")
 
 

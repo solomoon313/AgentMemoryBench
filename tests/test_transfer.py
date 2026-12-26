@@ -187,6 +187,14 @@ def test_transfer_smoke(tmp_path, monkeypatch):
     assert sum(r["success"] for r in results) == 0
     assert all(r["reward"] == 0.75 for r in results if r["kind"] == "execution")
     sys.argv.pop()
+    sys.argv.append("--calibrate-once")
+    transfer.main()
+    transfer.main()
+    assert len(calls) == 22  # One distinct OS target, including resume.
+    single = out / "calibrate-once/none/os"
+    assert json.loads((single / "cases.jsonl").read_bytes())["mark"] == 100
+    assert json.loads((single / "summary.json").read_bytes())["metrics"]["strict_sr"] == 0
+    sys.argv.pop()
     sys.argv[2] = "oracle"
     sys.argv[sys.argv.index("--environment")+1] = "locomo"
     tok = SimpleNamespace(
@@ -200,7 +208,7 @@ def test_transfer_smoke(tmp_path, monkeypatch):
         SimpleNamespace(Tokenizer=SimpleNamespace(from_file=lambda p: tok)),
     )
     transfer.main()
-    assert calls[21:] == ["Monday J: Blue"] * 15
+    assert calls[22:] == ["Monday J: Blue"] * 15
     from scripts.compare_transfer import compare
 
     matched = compare(out/"none/locomo", out / "oracle/locomo")
