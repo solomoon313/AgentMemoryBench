@@ -71,3 +71,27 @@ def test_offline_export(tmp_path):
     assert len(rows) == 7 and rows[-1]["read_positions"] == [8]
     assert "private" not in text and "example" not in text and "public" in text
     assert rows[1]["request"] == "worker"
+
+    for method, root in [
+        ("awm", "memory-Qwen3.5-9B/awm"),
+        ("xskill", "memory-Qwen3.5-9B/xskill-v12"),
+        ("streamicl", "b012"),
+        ("recent-context", "baselines/recent-context"),
+    ]:
+        run = tmp_path / "online/fixed" / root / "stage2/runs" / method / job["stream"]
+        run.mkdir(parents=True)
+        (run / "manifest.json").write_text(json.dumps(dict(memory=method)))
+        (run / "events.jsonl").write_text(
+            json.dumps(dict(rec, read_positions=[5], injected_tokens=13, content="private"))
+        )
+    extended = tmp_path / "all.gz"
+    export(tmp_path, extended, all_methods=True)
+    text = gzip.decompress(extended.read_bytes()).decode()
+    assert "private" not in text
+    extra = [
+        r
+        for r in map(json.loads, text.splitlines())
+        if r["batch"] == "stage2" and r["method"] != "none"
+    ]
+    assert {r["method"] for r in extra} == {"awm", "xskill", "streamicl", "recent-context"}
+    assert all(r["read_positions"] == [5] and "steps" not in r for r in extra)

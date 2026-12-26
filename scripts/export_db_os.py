@@ -66,14 +66,28 @@ def episode(folder, rec):
     )
 
 
-def collect(base):
-    suite = base / "online/fixed/b012/stage2/runs"
+METHODS = (
+    "streamicl",
+    "chunk-rag",
+    "recent-context",
+    "awm",
+    "xskill",
+    "ace",
+    "reme",
+    "mem0",
+    "everos",
+)
+
+
+def stage2(suite, method):
     for seed in (1, 2, 3):
         for history in (2, 6):
             slug = f"balanced-5/seed-{seed}/locomo-{history}"
             folder = suite / slug
-            if read(folder / "manifest.json")["memory"] != "none":
-                raise ValueError("Expected No Memory")
+            if method != "none" and not (folder / "events.jsonl").is_file():
+                continue
+            if read(folder / "manifest.json")["memory"] != method:
+                raise ValueError(f"Method mismatch at {folder}")
             for line in (folder / "events.jsonl").read_bytes().splitlines():
                 r = json.loads(line)
                 if r["kind"] != "execution" or r["task"] not in TASKS.values():
@@ -89,15 +103,32 @@ def collect(base):
                         stream=slug,
                         position=r["position"],
                         target_id=f"{r['task']}/{r['index']}",
-                        method="none",
+                        method=method,
                     ),
                 )
+
+
+def collect(base, all_methods=False):
+    online = base / "online/fixed"
+    yield from stage2(online / "b012/stage2/runs", "none")
+    methods = METHODS if all_methods else ("streamicl",)
+    if all_methods:
+        for method in methods:
+            if method in ("streamicl", "chunk-rag"):
+                src = online / "b012"
+            elif method == "recent-context":
+                src = online / "baselines/recent-context"
+            else:
+                src = (
+                    online / "memory-Qwen3.5-9B" / ("xskill-v12" if method == "xskill" else method)
+                )
+            yield from stage2(src / "stage2/runs" / method, method)
     for env in TASKS:
         old = base / "transfer" / ("e9-os-v2" if env == "os" else "e9") / "runs"
         new = base / "transfer/dev-1226/runs/calibrate-once"
         for batch, method, root in [
             ("e9", "none", old),
-            ("e9", "streamicl", old),
+            *(("e9", method, old) for method in methods),
             ("dev", "none", new),
         ]:
             run = root / method / env
@@ -138,13 +169,13 @@ def scrub(x):
     return x
 
 
-def export(base, out):
+def export(base, out, all_methods=False):
     counts = Counter()
     warnings = Counter()
     seen = set()
     tmp = out.with_suffix(".partial")
     with gzip.open(tmp, "xt", encoding="utf8") as f:
-        for batch, env, folder, rec, cost, meta in collect(base):
+        for batch, env, folder, rec, cost, meta in collect(base, all_methods):
             group = f"{batch}/{meta['method']}/{env}"
             key = (group, meta["stream"], meta["target_id"], meta.get("mark"), meta.get("position"))
             if key in seen:
@@ -192,6 +223,11 @@ def export(base, out):
         "dev/none/db": 24,
         "dev/none/os": 27,
     }
+    if all_methods:
+        for method in METHODS:
+            for env in TASKS:
+                expected[f"stage2/{method}/{env}"] = 120
+                expected[f"e9/{method}/{env}"] = 351 if env == "db" else 257
     for group, n in expected.items():
         print(group, counts[group], "/", n, "trace_review", warnings[group])
     print("Archive", out, "rows", len(seen), "sha256", hashlib.sha256(out.read_bytes()).hexdigest())
@@ -203,5 +239,14 @@ if __name__ == "__main__":
     p.add_argument(
         "--base", type=Path, default=Path("/mnt/data/AgentMemoryBench/outputs/qwen38-27b")
     )
+    p.add_argument(
+        "--all-methods",
+        action="store_true",
+        help="Include available Stage 2 and E9 metrics for all nine methods without memory text or traces",
+    )
     args = p.parse_args()
-    export(args.base, Path.cwd() / datetime.now().strftime("AMB-DB-OS-%Y%m%d-%H%M%S-%f.jsonl.gz"))
+    export(
+        args.base,
+        Path.cwd() / datetime.now().strftime("AMB-DB-OS-%Y%m%d-%H%M%S-%f.jsonl.gz"),
+        args.all_methods,
+    )
