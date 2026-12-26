@@ -186,3 +186,63 @@ def test_worker_gap_needs_actual_next_message_and_later_grade(tmp_path):
     last["response"]["finish"] = False
     (folder / "t").write_text(json.dumps(trace))
     assert "review" in pair(c, v, b, root, root, {}, recheck=True)
+
+
+def test_fork_keeps_results_and_gaps(tmp_path):
+    from judge_v8.fork_panel import build
+    from scripts.replay_flip_audit import write_csv
+
+    src = tmp_path / "src" / "mem0"
+    (src / "results").mkdir(parents=True)
+    audit = tmp_path / "audit"
+    audit.mkdir()
+    out = tmp_path / "out"
+    rows = []
+    items = []
+    for cid in ("valid", "gap", "add"):
+        meta = dict(
+            method="mem0",
+            target="q",
+            kind="qa",
+            stream="s",
+            position=1,
+            before="First",
+            after="M20",
+            direction="gain",
+            rewards=[0, 1],
+            flags={},
+        )
+        data = json.dumps(dict(id=cid, meta=meta)).encode()
+        (src / (cid + ".json")).write_bytes(data)
+        digest = sha256(data).hexdigest()
+        items.append(dict(id=cid, digest=digest, review=None if cid == "valid" else "old"))
+        if cid == "valid":
+            (src / "results/valid.json").write_text(
+                json.dumps(dict(id=cid, digest=digest, verdict={"label": "related"}))
+            )
+            continue
+        new = dict(
+            id=cid,
+            meta=meta,
+            case=dict(
+                task="q", A=dict(events=[], reward=0, gaps=[]), B=dict(events=[], reward=1, gaps=[])
+            ),
+        )
+        if cid == "gap":
+            meta["flags"]["B"] = ["worker_response_gap"]
+            new["review"] = "gap_review"
+        (audit / (cid + ".json")).write_text(json.dumps(new))
+        rows.append(
+            dict(id=cid, method="mem0", original="old", result=new.get("review", "candidate"))
+        )
+    write_csv(audit / "audit.csv", rows)
+    (src / "panel.json").write_text(json.dumps(dict(items=items)))
+    assert build(src.parent, audit, out) == dict(eligible=2, review=1, added=1, valid=1)
+    assert (out / "mem0/results/valid.json").read_bytes() == (
+        src / "results/valid.json"
+    ).read_bytes()
+    assert json.loads((src / "panel.json").read_bytes())["items"][-1]["review"] == "old"
+    new["meta"]["rewards"] = [1, 0]
+    (audit / "add.json").write_text(json.dumps(new))
+    with pytest.raises(ValueError, match="Pair changed"):
+        build(src.parent, audit, tmp_path / "bad")
