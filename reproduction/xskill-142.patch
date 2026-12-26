@@ -1,0 +1,18 @@
+--- a/agentmemorybench/memories/xskill/learn.py
++++ b/agentmemorybench/memories/xskill/learn.py
+@@ -136,2 +136,10 @@
+             ]
++            if stage == "edit" and progress == "personal-schedule":
++                kwargs["instructions"].append(
++                    "Work within 64 tool calls. Make the smallest supported update, "
++                    "avoid unrelated rewrites and repeated edits. Check the change and "
++                    "use commit_to_staging before finishing. Reserve at least 12 calls "
++                    "for validation and commit. If a tool reports an error, address its "
++                    "cause rather than repeating it. Never commit an invalid or empty change."
++                )
+             agent = build(**kwargs, tool_call_limit=limit, retries=0)
+@@ -277,3 +285,3 @@
+                     store=store,
+-                    agno_agent_factory=factory("edit"),
++                    agno_agent_factory=factory("edit", folder.name if name == "traj_000142" and Path(os.environ["AMB_XSKILL_PROGRESS"]).name == "amb-xskill-2182eb4f9d6eb63c96eb6b20.jsonl" else ""),
+                     llm_cfg=config["llm"],

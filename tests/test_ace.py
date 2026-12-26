@@ -87,7 +87,7 @@ NOOP = dict(reasoning="Nothing new", operations=[])
         ("reflect", "stop", {"bullet_tags": None}),
     ],
 )
-@pytest.mark.parametrize("failures", [1, 2])
+@pytest.mark.parametrize("failures", [1, 2, 3])
 def test_vllm_recovery_is_per_call(adapter, monkeypatch, role, finish, broken, failures):
     import openai
     from agentmemorybench.execution.retry import run_stage
@@ -129,6 +129,11 @@ def test_vllm_recovery_is_per_call(adapter, monkeypatch, role, finish, broken, f
         0,
     )
     with closing(ACE(ctx)) as bank:
+        if failures == 3 and role == "reflect":
+            shown = "## OTHERS\n[misc-00001] helpful=0 harmful=0 :: VISIBLE\n"
+            bank.state["text"] = shown + "[misc-00002] helpful=0 harmful=0 :: HIDDEN"
+            bank.state["next_id"] = 3
+            event = replace(event, injected_chars=len(shown))
         usage = MemoryUsage()
         metrics = run_stage(
             "qa write",
@@ -151,8 +156,14 @@ def test_vllm_recovery_is_per_call(adapter, monkeypatch, role, finish, broken, f
     for i, req in enumerate(requests):
         expected = {"chat_template_kwargs": {"enable_thinking": False}}
         if index < i <= index + failures:
-            escalate = i == index + 2 and role == "reflect"
+            escalate = i >= index + 2 and role == "reflect"
             expected["repetition_penalty"] = 1.10 if escalate else 1.05
+        reminder = i == 3 and failures == 3 and role == "reflect"
+        prompt = req["messages"][-1]["content"]
+        assert ("Visible IDs:" in prompt) == reminder
+        if reminder:
+            assert 'Visible IDs: ["misc-00001"]' in prompt and "misc-00002" not in prompt
+        assert req["response_format"] == {"type": "json_object"}
         assert req["extra_body"] == expected
         assert req["max_tokens"] == 4096
 

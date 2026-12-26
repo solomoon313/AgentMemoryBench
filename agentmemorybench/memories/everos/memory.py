@@ -436,5 +436,23 @@ class EverOS:
 
     def close(self):
         self._shutdown()
-        self.loop.close()
-        self.reranker.close()
+        mode = os.getenv("AMB_EVEROS_REPLAY_CLOSE")
+        if mode in ("1", "sqlite"):
+            loop = self.loop.get_loop()
+            pending = asyncio.all_tasks(loop)
+
+            def retry_cancel():
+                for task in pending:
+                    if task.done() or not task.cancelling():
+                        continue
+                    name = task.get_coro().__qualname__
+                    if mode == "1" or name.endswith("._terminate_graceful_close"):
+                        print("REPLAY recancel", name, flush=True)
+                        task.cancel()
+
+            loop.call_later(10, retry_cancel)
+
+        try:
+            self.loop.close()
+        finally:
+            self.reranker.close()

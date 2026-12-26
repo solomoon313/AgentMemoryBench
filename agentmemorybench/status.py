@@ -54,7 +54,7 @@ def add_counts(stats, costs, qa, execution, correct, successes, coverage=None):
         elif coverage["agent_tokens_covered"]:
             stats["covered"] += coverage["agent_tokens_covered"]
             stats["known_tokens"] += coverage["known_agent_tokens"]
-    stats.update(qa=qa, execution=execution, correct=correct, successes=successes)
+    stats.update(qa=int(qa), execution=int(execution), correct=int(correct), successes=int(successes))
     costs = memory_metrics(costs)
     for key in (*FIELDS, *PHASE_FIELDS, *XSKILL_FIELDS):
         if costs.get(key) is None:

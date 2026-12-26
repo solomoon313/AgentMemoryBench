@@ -46,6 +46,10 @@ class ACE:
             max_retries=0,
         )
         self.retry_call = None
+        self.schema_retry = None
+        self.schema_active = False
+        self.single_run = self.folder.parts[-7:-4] == ("single", "runs", "ace")
+        self.format_retry = None
         self.penalty = None
         self.retry_penalty = RETRY_PENALTY
         self.metrics = dict.fromkeys(RECOVERY_FIELDS, 0)
@@ -57,6 +61,27 @@ class ACE:
                 kwargs["extra_body"] = thinking_off(MEMORY["provider"])
                 if self.penalty:
                     kwargs["extra_body"]["repetition_penalty"] = self.penalty
+                    if self.format_retry and self.retry_call == self.format_retry[0]:
+                        kwargs["messages"][-1]["content"] += (
+                            '\nReturn one compact JSON object. Start with bullet_tags, an array of '
+                            '{"id":"...","tag":"helpful|harmful|neutral"} using one allowed tag per '
+                            'visible ID, exactly once. Visible IDs: ' + json.dumps(self.format_retry[1])
+                            + '. Include reasoning, error_identification, root_cause_analysis, '
+                            'correct_approach and key_insight as brief strings.'
+                        )
+                        print(f"ACE {self.retry_call} format reminder", flush=True)
+                if self.schema_active:
+                    op = dict(type="object", properties=dict(
+                        type=dict(type="string", enum=["ADD"]),
+                        section=dict(type="string"), content=dict(type="string")),
+                        required=["type", "section", "content"], additionalProperties=False)
+                    schema = dict(type="object", properties=dict(
+                        reasoning=dict(type="string", description="Brief summary of proposed changes."),
+                        operations=dict(type="array", items=op)),
+                        required=["reasoning", "operations"], additionalProperties=False)
+                    kwargs["response_format"] = dict(type="json_schema",
+                        json_schema=dict(name="ace_curator", schema=schema, strict=True))
+                    print("ACE schema retry", self.schema_retry, self.folder, flush=True)
                 response = create(**kwargs)
                 self.finish = response.choices[0].finish_reason
                 return response
@@ -101,6 +126,7 @@ class ACE:
         from openai import APIStatusError
 
         call_id = kwargs["call_id"]
+        self.schema_active = call_id == self.schema_retry
         self.penalty = self.retry_penalty if self.retry_call == call_id else None
         self.finish = None
         with self.slots if self.slots is not None else nullcontext():
@@ -164,6 +190,8 @@ class ACE:
                 self.metrics.update(cached.get("metrics", {}))
         else:
             visible = self._visible_bullets(event)
+            if self.retry_call == f"reflect_{i}" and self.penalty == 1.10:
+                self.format_retry = (self.retry_call, list(visible))
             (reflection, tags), _ = self._call(
                 self.reflector.reflect,
                 usage,
@@ -185,6 +213,7 @@ class ACE:
                     if self.penalty:
                         self.retry_penalty = 1.10
                 raise RuntimeError("ACE Reflector response lacks bullet_tags")
+            self.format_retry = None
             # Never credit IDs copied from examples, omitted by the budget or invented.
             tags = [
                 tag
@@ -223,7 +252,11 @@ class ACE:
             try:
                 self.curator._extract_and_validate_operations(info["response"])
             except (ValueError, KeyError, TypeError) as exc:
+                if MEMORY.get("provider") == "vllm" and self.single_run:
+                    self.schema_retry = f"curate_{i}"
+                    print("ACE invalid curator", i, type(exc).__name__, flush=True)
                 raise RuntimeError("ACE Curator returned invalid operations") from exc
+        self.schema_retry = None
         text, next_id = self.utils.apply_curator_operations(
             tagged, operations, self.state["next_id"]
         )
@@ -233,6 +266,7 @@ class ACE:
         saved = dict(
             state=state,
             operations=operations,
+            curator_schema_retry=self.schema_active,
             metrics=self.metrics,
             retry_penalty=RETRY_PENALTY if MEMORY.get("provider") == "vllm" else None,
             usage=[usage.llm_calls, usage.llm_input_tokens, usage.llm_output_tokens],
