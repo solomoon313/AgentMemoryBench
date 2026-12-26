@@ -204,7 +204,11 @@ def main():
     ap.add_argument("--jobs", type=int, default=1)
     ap.add_argument("--limit", type=int)
     ap.add_argument("--timeout", type=int, default=600)
-    ap.add_argument("--retry-errors", action="store_true")
+    retries = ap.add_mutually_exclusive_group()
+    retries.add_argument("--retry-errors", action="store_true")
+    retries.add_argument(
+        "--retry-only", action="store_true", help="Only saved failures, no new cases"
+    )
     args = ap.parse_args()
     args.claude = "claude"
     args.effort = "low"
@@ -236,7 +240,15 @@ def main():
                 if entry["review"]:
                     continue
                 path = dest / "results" / (entry["id"] + ".json")
-                if path.exists() and not (args.retry_errors and "error" in read(path)):
+                if path.exists():
+                    if not (args.retry_errors or args.retry_only):
+                        continue
+                    prior = read(path)
+                    if "error" not in prior or "verdict" in prior:
+                        continue
+                    if prior["digest"] != entry["digest"]:
+                        raise ValueError("Failed result belongs to a different case")
+                elif args.retry_only:
                     continue
                 work.append((path, entry))
         if args.mode == "smoke":

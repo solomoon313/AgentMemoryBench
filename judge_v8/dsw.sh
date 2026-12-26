@@ -12,6 +12,10 @@ export no_proxy="$NO_PROXY"
 if [[ -f V8SUMS ]]; then sha256sum --quiet -c V8SUMS; fi
 case "${1:-}" in
     run|smoke)
+        if [[ "${ANTHROPIC_BASE_URL%/}" == http://127.0.0.1:18080 ]]; then
+            export ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-local}
+        fi
+        : "${ANTHROPIC_API_KEY:?Set the gateway key before running Judge}"
         claude --version
         curl -fsS --max-time 5 "$ANTHROPIC_BASE_URL/health" >/dev/null
         ;;

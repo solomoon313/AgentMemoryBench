@@ -128,3 +128,40 @@ def test_skill_visibility(tmp_path):
         None,
     )
     assert q == "what?" and events[1]["origin"] == "skill" and events[1]["visible_steps"] == [2]
+
+
+def test_retry_only(tmp_path, monkeypatch):
+    import sys
+    from hashlib import sha256
+
+    repo = tmp_path / "streamicl"
+    (repo / "results").mkdir(parents=True)
+    items = []
+    for key in ["new", "done", "failed"]:
+        path = repo / (key + ".json")
+        batch.save(path, dict(id=key))
+        digest = sha256(path.read_bytes()).hexdigest()
+        items.append(dict(id=key, digest=digest, kind="qa", direction="gain", review=None))
+        if key != "new":
+            state = (
+                dict(error="CLI timeout")
+                if key == "failed"
+                else dict(verdict=dict(label="insufficient"))
+            )
+            batch.save(repo / "results" / path.name, dict(digest=digest, seconds=1, **state))
+    batch.save(repo / "panel.json", dict(items=items, counts=dict(qa=dict(FS=3))))
+    calls = []
+
+    def run(item, args):
+        calls.append(item["id"])
+        return dict(seconds=1, verdict=dict(label="insufficient"))
+
+    monkeypatch.setattr(batch, "run", run)
+    monkeypatch.setattr(sys, "argv", ["judge_v8", "run", "--out", str(tmp_path), "--retry-only"])
+    monkeypatch.setitem(
+        sys.modules, "fcntl", SimpleNamespace(flock=lambda *args: None, LOCK_EX=2, LOCK_NB=4)
+    )
+    batch.main()
+    batch.main()
+    assert calls == ["failed"]
+    assert batch.read(next((repo / "results").glob("failed.*.retry")))["error"] == "CLI timeout"

@@ -1,5 +1,7 @@
 # Replay attribution V8
 
+For the default loopback gateway the launcher supplies the local placeholder when no key is set. Other gateways require an explicit ANTHROPIC_API_KEY. Use `bash judge_v8/dsw.sh run --methods streamicl --retry-only --jobs 1` to retry saved failures without starting new cases. Previous failed attempts remain in the results folder with a .retry suffix.
+
 Run from the repository or the extracted package. Set AMB_REPO_DIR to the checkout with the benchmark Python and Claude Code environments, default /mnt/workspace/AMB-E9-4. The local output folder defaults to /mnt/workspace/amb-judge-v8 and contains private case evidence. Keep it private and preserve it before resetting DSW.
 
 ```bash
