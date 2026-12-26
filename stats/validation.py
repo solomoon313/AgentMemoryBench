@@ -46,6 +46,7 @@ def reconcile(folder, index, sample, variant):
         raise ValueError("Different sample")
     reviews = []
     review_ids = set()
+    forced_gaps = 0
     for e in index["items"]:
         cid = e["id"]
         if frame[cid]["digest"] != e["v8_digest"]:
@@ -62,6 +63,8 @@ def reconcile(folder, index, sample, variant):
         if result["digest"] != e["digest"]:
             raise ValueError("Wrong Judge result")
         v = result.get("verdict", {}) if result.get("receipt_audit", {}).get("ok") else {}
+        if v.get("evidence_status") == "forced_gap":
+            forced_gaps += 1
         reviews.append(
             dict(
                 id=cid,
@@ -86,6 +89,7 @@ def reconcile(folder, index, sample, variant):
             metric["linearized_se"] = None
     result.update(
         held_for_evidence=len(review_ids),
+        forced_gap_abstentions=forced_gaps,
         estimated_verified_mass=n / sample["eligible"],
         scope="verified sample only",
         uncertainty_note="If evidence exclusions split a stratum, uncertainty conditional on retained cases is descriptive.",
@@ -101,7 +105,7 @@ def main():
     ap.add_argument("action", choices=["packets", "score"])
     ap.add_argument("folder", type=Path)
     ap.add_argument("--sample", type=Path)
-    ap.add_argument("--variant", choices=["anchor", "frozen", "direct"], default="direct")
+    ap.add_argument("--variant", choices=["anchor", "frozen", "direct", "reviewed"], default="direct")
     args = ap.parse_args()
     index = read(args.folder / "index.json")
     if index["split"] != "holdout":

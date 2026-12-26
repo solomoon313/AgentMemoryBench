@@ -50,7 +50,7 @@ def attempt(item, variant="direct", swap=False):
     s = j.mapping["B"]
     assert "Gaps:" not in j.user and j.decisions["A"] == ["A1"] and j.decisions["B"] == ["B1"]
     lock = dict(a="A1", b="B1", reason="Different train")
-    if variant == "direct":
+    if variant in ("direct", "reviewed"):
         lock["choice_" + s.lower()] = "red express"
     if variant == "frozen":
         lock["anchor_" + s.lower()] = "red express"
@@ -169,3 +169,48 @@ def test_provisional_mentions_do_not_prove_adoption():
             item["case"]["B"]["events"][0]["text"] = "Avoid red express."
         with pytest.raises(AssertionError, match="alternative|ambiguous"):
             attempt(item)
+
+
+@pytest.mark.parametrize("swap", [True, False])
+def test_forced_gap_has_no_content_claim(swap):
+    x = case(qa=False)
+    x["case"]["A"]["gaps"] = ["Only first-step exposure verified"]
+    for side in "AB":
+        x["case"][side]["events"][1]["step"] = 9
+    j = PROTOCOLS["reviewed"](display(x, swap))
+    r = j.call("lock_decision", dict(a="A1", b="B1", reason="different choices"))
+    assert r["allowed_labels"] == ["insufficient"]
+    j.call("get_injected_memory", dict(side="both", mode="overview"))
+    a = dict(
+        label="insufficient",
+        reason="No matching memory",
+        alternative="guess",
+        mechanism="ambiguous",
+    )
+    with pytest.raises(ValueError, match="exclusion"):
+        j.call("commit_attribution", a)
+    j.call("commit_attribution", dict(a, mechanism="gap"))
+    assert j.verdict["reason"] is None and j.verdict["unread"] == 2
+    assert j.verdict["evidence_status"] == "forced_gap"
+    assert j.verdict["gap_records"] == {"A": ["Only first-step exposure verified"]}
+
+
+def test_semantic_abstention_needs_all_units():
+    j = PROTOCOLS["reviewed"](display(case()))
+    j.call("lock_decision", dict(a="A1", b="B1", reason="different choices"))
+    j.call("get_injected_memory", dict(side="both", mode="overview"))
+    a = dict(
+        label="insufficient",
+        reason="shared",
+        alternative="guess",
+        mechanism="shared",
+        scoring_review=False,
+    )
+    for side in "AB":
+        with pytest.raises(ValueError, match="Unread"):
+            j.call("commit_attribution", a)
+        j.call("get_injected_memory", dict(side=side, mode="full"))
+    with pytest.raises(ValueError, match="No recorded gap"):
+        j.call("commit_attribution", dict(a, mechanism="gap"))
+    j.call("commit_attribution", a)
+    assert j.verdict["evidence_status"] == "full_read" and j.verdict["unread"] == 0

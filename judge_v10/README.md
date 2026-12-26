@@ -17,3 +17,16 @@ All variants blind explicit scores and chronological order, put public events be
 A result is quarantined if successful reads or locking receipts were never visible to the judge before the commitment. A successful MCP submission is not proof of a correct attribution. The reported outcome on the cited side is descriptive. A supported gain can reflect a previously harmful cue disappearing. A supported loss can reflect a helpful cue disappearing.
 
 For independent validation use stats/reliability.py dev-targets, draw, then prepare --sample sample.json in a fresh directory. Verify the full development exclusion list. Use python -m stats.validation packets DIR and distribute only the assigned stage of a rater packet at each round. Keep PRIVATE.json and the identity mapping confidential. After the two reviewers and independent adjudicator complete forms use python -m stats.validation score DIR --sample sample.json. Evidence-review losses and failures remain separate, and n=2 pilots must never be used as reliability estimates.
+
+## Reviewed protocol (10.1)
+
+Select --variants reviewed explicitly. The original direct variant is unchanged.
+A lock that permits only insufficient indicates a mandatory trace restriction.
+The tool requires mechanism=gap and a read on both sides. The recorded verdict
+marks forced_gap, with the gaps in original side coordinates. Free text remains
+in the raw calls only. Do not treat it as a finding about memory contents.
+All other submissions require a full read of both sets, including abstentions.
+Full read means the units were returned and the receipt audit must still pass.
+It cannot establish attention or semantic correctness. Comparison exports
+record evidence_status. Forced abstentions remain in the denominator and are
+counted separately by stats.validation. No historical verdict is overwritten.

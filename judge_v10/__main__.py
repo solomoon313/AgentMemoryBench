@@ -177,6 +177,7 @@ def report(out, index):
                         post_commit_error=bool(r.get("post_commit_error")),
                         receipt=r.get("receipt_audit", {}).get("reason"),
                         unread=v.get("unread"),
+                        evidence_status=v.get("evidence_status"),
                     )
                 )
             if (out / variant / order).is_dir():
