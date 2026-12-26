@@ -79,7 +79,7 @@ METHODS = (
 )
 
 
-def stage2(suite, method):
+def stage2(suite, method, tasks=TASKS):
     for seed in (1, 2, 3):
         for history in (2, 6):
             slug = f"balanced-5/seed-{seed}/locomo-{history}"
@@ -90,9 +90,9 @@ def stage2(suite, method):
                 raise ValueError(f"Method mismatch at {folder}")
             for line in (folder / "events.jsonl").read_bytes().splitlines():
                 r = json.loads(line)
-                if r["kind"] != "execution" or r["task"] not in TASKS.values():
+                if r["kind"] != "execution" or r["task"] not in tasks.values():
                     continue
-                env = "db" if r["task"] == TASKS["db"] else "os"
+                env = next(k for k, v in tasks.items() if v == r["task"])
                 yield (
                     "stage2",
                     env,
@@ -108,9 +108,9 @@ def stage2(suite, method):
                 )
 
 
-def collect(base, all_methods=False):
+def collect(base, all_methods=False, tasks=TASKS, include_multi=False):
     online = base / "online/fixed"
-    yield from stage2(online / "b012/stage2/runs", "none")
+    yield from stage2(online / "b012/stage2/runs", "none", tasks)
     methods = METHODS if all_methods else ("streamicl",)
     if all_methods:
         for method in methods:
@@ -122,13 +122,14 @@ def collect(base, all_methods=False):
                 src = (
                     online / "memory-Qwen3.5-9B" / ("xskill-v12" if method == "xskill" else method)
                 )
-            yield from stage2(src / "stage2/runs" / method, method)
-    for env in TASKS:
+            yield from stage2(src / "stage2/runs" / method, method, tasks)
+    for env in tasks:
         old = base / "transfer" / ("e9-os-v2" if env == "os" else "e9") / "runs"
         new = base / "transfer/dev-1226/runs/calibrate-once"
         for batch, method, root in [
             ("e9", "none", old),
             *(("e9", method, old) for method in methods),
+            *([("dev-multi", "none", new.parent)] if include_multi else []),
             ("dev", "none", new),
         ]:
             run = root / method / env
@@ -169,13 +170,15 @@ def scrub(x):
     return x
 
 
-def export(base, out, all_methods=False):
+def export(base, out, all_methods=False, *, tasks=TASKS, replay=None):
     counts = Counter()
     warnings = Counter()
     seen = set()
     tmp = out.with_suffix(".partial")
     with gzip.open(tmp, "xt", encoding="utf8") as f:
-        for batch, env, folder, rec, cost, meta in collect(base, all_methods):
+        for batch, env, folder, rec, cost, meta in collect(
+            base, all_methods, tasks, include_multi=replay is not None
+        ):
             group = f"{batch}/{meta['method']}/{env}"
             key = (group, meta["stream"], meta["target_id"], meta.get("mark"), meta.get("position"))
             if key in seen:
@@ -209,28 +212,34 @@ def export(base, out, all_methods=False):
             f.write(json.dumps(scrub(data), ensure_ascii=False) + "\n")
             if len(seen) % 100 == 0:
                 print("Read", len(seen), flush=True)
+        extra = 0
+        if replay:
+            for row in replay(base):
+                f.write(json.dumps(row) + "\n")
+                extra += 1
     with gzip.open(tmp, "rt", encoding="utf8") as f:
-        if sum(1 for line in f if json.loads(line)) != len(seen):
+        if sum(1 for line in f if json.loads(line)) != len(seen) + extra:
             raise ValueError("Incomplete archive")
     tmp.rename(out)
-    expected = {
-        "stage2/none/db": 120,
-        "stage2/none/os": 120,
-        "e9/none/db": 351,
-        "e9/none/os": 257,
-        "e9/streamicl/db": 351,
-        "e9/streamicl/os": 257,
-        "dev/none/db": 24,
-        "dev/none/os": 27,
-    }
-    if all_methods:
-        for method in METHODS:
-            for env in TASKS:
-                expected[f"stage2/{method}/{env}"] = 120
-                expected[f"e9/{method}/{env}"] = 351 if env == "db" else 257
-    for group, n in expected.items():
-        print(group, counts[group], "/", n, "trace_review", warnings[group])
-    print("Archive", out, "rows", len(seen), "sha256", hashlib.sha256(out.read_bytes()).hexdigest())
+    stage_counts = dict(db=120, os=120, kg=119, webshop=120, alfworld=118)
+    e9_counts = dict(db=351, os=257, kg=198, webshop=350, alfworld=360)
+    calibration = dict(db=24, os=27, alfworld=8)
+    for group in sorted(counts):
+        batch, _, env = group.split("/")
+        expected = {"stage2": stage_counts, "e9": e9_counts, "dev": calibration}.get(batch, {}).get(
+            env, "-"
+        )
+        print(group, counts[group], "/", expected, "trace_review", warnings[group])
+    if replay:
+        print("Replay adjacent pairs", extra)
+    print(
+        "Archive",
+        out,
+        "rows",
+        len(seen) + extra,
+        "sha256",
+        hashlib.sha256(out.read_bytes()).hexdigest(),
+    )
 
 
 if __name__ == "__main__":

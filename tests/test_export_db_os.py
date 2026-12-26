@@ -95,3 +95,71 @@ def test_offline_export(tmp_path):
     ]
     assert {r["method"] for r in extra} == {"awm", "xskill", "streamicl", "recent-context"}
     assert all(r["read_positions"] == [5] and "steps" not in r for r in extra)
+
+
+def test_five_domains_and_replay(tmp_path, monkeypatch):
+    from scripts import export_procedural as ep
+
+    slug = "balanced-5/seed-1/locomo-2"
+    for seed in (1, 2, 3):
+        for h in (2, 6):
+            run = tmp_path / f"online/fixed/b012/stage2/runs/balanced-5/seed-{seed}/locomo-{h}"
+            run.mkdir(parents=True)
+            (run / "manifest.json").write_text('{"memory":"none"}')
+            (run / "events.jsonl").write_text(
+                "\n".join(
+                    json.dumps(
+                        dict(
+                            kind="execution",
+                            task=name,
+                            index=1,
+                            position=i,
+                            reward=0,
+                            trace="missing.json",
+                        )
+                    )
+                    for i, name in enumerate(ep.DOMAINS.values())
+                )
+            )
+    root = tmp_path / "replay/fixed/memory-Qwen3.5-9B/stage2/awm"
+    root.mkdir(parents=True)
+    for name in ["summary.json", "cases.jsonl"]:
+        (root / name).touch()
+    c = dict(
+        kind="execution",
+        stream=slug,
+        target_id="kg-std/1",
+        source_position=4,
+        online=dict(reward=0.7),
+        replay=[dict(round=40, reward=1), dict(round=60, reward=0)],
+    )
+    monkeypatch.setattr(
+        ep, "panel", lambda root: (None, [{"kind": "qa", "question": "private"}, c])
+    )
+    for sub in ["", "calibrate-once"]:
+        d = tmp_path / "transfer/dev-1226/runs" / sub / "none/alfworld"
+        job = dict(stream=slug, target_id="a", mark=100, sources=[1])
+        folder = d / slug / "100"
+        folder.mkdir(parents=True)
+        (d / "plan.json").write_text(json.dumps(dict(data="test", jobs=[job])))
+        (folder / "a.json").write_text(
+            json.dumps(
+                dict(
+                    job,
+                    method="none",
+                    environment="alfworld",
+                    record=dict(trace="x", reward=1),
+                    cost={},
+                    reward=1,
+                    source_ids=["alfworld-std/1"],
+                )
+            )
+        )
+    out = tmp_path / "test.gz"
+    export(tmp_path, out, True, tasks=ep.DOMAINS, replay=ep.replay)
+    text = gzip.decompress(out.read_bytes()).decode()
+    rows = list(map(json.loads, text.splitlines()))
+    assert len(rows) == 34 and "private" not in text
+    assert {r["env"] for r in rows} == set(ep.DOMAINS)
+    assert [r["state"] for r in rows if r["batch"] == "replay"] == ["FS", "SF"]
+    assert {r["batch"] for r in rows} == {"dev", "dev-multi", "replay", "stage2"}
