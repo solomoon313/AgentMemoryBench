@@ -153,7 +153,18 @@ def test_matched_protocol(tmp_path, monkeypatch):
     assert saved["source_unverified"] == [] and saved["builtin_tools"] == {"xskill": ["Skill"]}
 
 
-def test_xskill_resume_missing_native_log(tmp_path, monkeypatch):
+@pytest.mark.parametrize("published", [False, True])
+def test_xskill_resume_missing_native_log(tmp_path, monkeypatch, published):
+    restore = XSkill._restore
+
+    def restore_skills(bank, count):
+        restore(bank, count)
+        if published:
+            skill = bank.skills_dir / "sort"
+            skill.mkdir(exist_ok=True)
+            (skill / "SKILL.md").write_text("Use ORDER BY")
+
+    monkeypatch.setattr(XSkill, "_restore", restore_skills)
     monkeypatch.setenv("XSKILL_VLLM_API_KEY", "stub")
     plan = tmp_path / "manifest.json"
     task = dict(kind="execution", task="dbbench-std", index=0)
@@ -215,7 +226,9 @@ def test_xskill_resume_missing_native_log(tmp_path, monkeypatch):
     meta = json.loads((root / "xskill/traj_000000.json").read_bytes())
     assert meta["source"] == "messages-v1" and meta["used_skills"] == ["sort"]
     md = (root / "xskill/traj_000000.md").read_text(encoding="utf8")
-    assert "PRIVATE" not in md and "Use ORDER BY" in md and "Sort rows" in md
+    assert "PRIVATE" not in md and "Sort rows" in md
+    assert ("Use ORDER BY" in md) == published
+    assert meta["skill_calls"][0].get("body_filtered", False) == (not published)
     assert not path.with_suffix(".jsonl").exists()
     for contents in [[], [receipt], [body]]:
         first["response"]["messages"][0]["content"] = contents
