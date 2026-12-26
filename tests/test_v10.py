@@ -158,3 +158,14 @@ def test_runner_once_on_failed_receipt(monkeypatch):
     callback.assert_called_once()
     assert "verdict" not in row and row["receipt_audit"]["reason"] == "missing_capture"
     assert row["unverified_verdict"]["label"] == "insufficient"
+
+
+def test_provisional_mentions_do_not_prove_adoption():
+    for item in [
+        case("green", decision="I would have chosen red express. I took another train."),
+        case("green"),
+    ]:
+        if "would" not in item["case"]["B"]["events"][-1]["text"]:
+            item["case"]["B"]["events"][0]["text"] = "Avoid red express."
+        with pytest.raises(AssertionError, match="alternative|ambiguous"):
+            attempt(item)

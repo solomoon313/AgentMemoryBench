@@ -61,6 +61,15 @@ class B(Blind, Frozen):
     pass
 
 
+# Deliberately narrow English screen for context-sensitive mentions.
+# A clean hit is necessary under this protocol but never proves semantic adoption.
+UNCERTAIN = re.compile(
+    r"\b(?:not|never|didn't|instead|ruled out|rather than|except|neither|reject\w*|without|unless|"
+    r"avoid\w*|would|could|might|hypothetical|considered|declined|excluded|don't|mustn't)\b",
+    re.I,
+)
+
+
 class Judge(Blind, Anchor):
     """A deliberately narrow, direct-uptake endpoint. No ground truth is sent."""
 
@@ -162,12 +171,12 @@ observable facts only."""
                     if o.get("kind") != "observation" or o.get("origin") == "model_error_receipt":
                         raise ValueError("Need observed environment consequences")
             # Sufficient to flag some ambiguous assertions, never a proof of entailment.
-            if self.qa and re.search(
-                r"\b(?:not|never|didn't|instead|ruled out|rather than|except|neither|reject\w*|without|unless)\b",
-                decision["text"],
-                re.I,
-            ):
+            if self.qa and UNCERTAIN.search(decision["text"]):
                 raise ValueError("Possible negation or alternative. Abstain")
+            unit = self.events[key]
+            clauses = re.split(r"(?<=[.!?])\s+|\n", unit["text"])
+            if any(normal(anchor) in normal(t) and UNCERTAIN.search(t) for t in clauses):
+                raise ValueError("Memory polarity or modality ambiguous. Abstain")
             hits = []
             for s in "AB":
                 step = self.events[self.lock[s.lower()]]["step"]
