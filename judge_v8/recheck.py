@@ -123,6 +123,9 @@ def main():
                     missing[s] = missing_steps(trace)
             result = item.get("review", "candidate")
             flags = item["meta"]["flags"]
+            if "case" in item and any("worker_response_gap" in f for f in flags.values()):
+                result = "gap_review"
+                item["review"] = result
             print(
                 m, c["target_id"], meta["before"], meta["after"], result, flags, missing, flush=True
             )

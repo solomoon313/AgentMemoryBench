@@ -98,3 +98,91 @@ def test_first_exit(tmp_path, is_text):
     (tmp_path / "t").write_text(json.dumps(t))
     with pytest.raises(ValueError):
         side(*args, recheck=True)
+
+
+def test_worker_gap_needs_actual_next_message_and_later_grade(tmp_path):
+    from judge_v8.evidence import pair
+
+    root = tmp_path / "mem0"
+    folder = root / "stream"
+    folder.mkdir(parents=True)
+
+    def action(n):
+        return dict(
+            role="assistant",
+            content=[dict(type="tool_use", id=str(n), name="mcp__amb__act", input=dict(n=n))],
+        )
+
+    def worker(n):
+        return dict(
+            action=dict(
+                tool_calls=[dict(function=dict(name="act", arguments=json.dumps(dict(n=n))))]
+            )
+        )
+
+    err = dict(type="tool_result", tool_use_id="1", is_error=True, content="request failed")
+    last = worker(2)
+    last["response"] = dict(
+        finish=True, reward=0, status="task limit reached", messages=["hidden gold"]
+    )
+    trace = dict(
+        capture="messages-v1",
+        initial=dict(messages=[dict(role="user", content="go")]),
+        turns=[
+            dict(action=action(1), response=dict(messages=[dict(role="user", content=[err])])),
+            dict(action=action(2)),
+        ],
+        worker=dict(request="go", turns=[worker(1), last]),
+        task="alfworld-std",
+        index=26,
+        reward=0,
+        status="task limit reached",
+    )
+    c = dict(
+        method="mem0",
+        stream="stream",
+        source_position=1,
+        kind="execution",
+        target_id="alfworld-std/26",
+    )
+    v = dict(round=20, trace="t", result="r", reward=0)
+    b = dict(round=40, trace="u", result="s", reward=1)
+    for x in (v, b):
+        (folder / x["result"]).write_text(
+            json.dumps(
+                dict(
+                    record=dict(
+                        position=1,
+                        kind="execution",
+                        task="alfworld-std",
+                        index=26,
+                        reward=x["reward"],
+                    )
+                )
+            )
+        )
+    (folder / "t").write_text(json.dumps(trace))
+    other = dict(
+        trace,
+        reward=1,
+        status="completed",
+        turns=[dict(action=action(2))],
+        worker=dict(
+            request="go",
+            turns=[dict(worker(2), response=dict(finish=True, reward=1, status="completed"))],
+        ),
+    )
+    (folder / "u").write_text(json.dumps(other))
+    assert pair(c, v, b, root, root, {})["review"] == "KeyError"
+    item = pair(c, v, b, root, root, {}, recheck=True)
+    assert item["case"]["A"]["gaps"] and item["meta"]["flags"]["A"] == ["worker_response_gap"]
+    assert "request failed" in str(item) and "hidden gold" not in str(item)
+    for key, value in [("tool_use_id", "3"), ("is_error", False), ("content", "")]:
+        orig = err[key]
+        err[key] = value
+        (folder / "t").write_text(json.dumps(trace))
+        assert "review" in pair(c, v, b, root, root, {}, recheck=True)
+        err[key] = orig
+    last["response"]["finish"] = False
+    (folder / "t").write_text(json.dumps(trace))
+    assert "review" in pair(c, v, b, root, root, {}, recheck=True)

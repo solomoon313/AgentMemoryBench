@@ -56,6 +56,42 @@ def rejected_attempts(trace, requests, worker):
     return errors
 
 
+def missing_receipt(trace, requests, worker, step, call):
+    """Recover only what the model saw. A tool error says nothing about state changes."""
+    calls = [
+        (i, b)
+        for i, turn in enumerate(trace["turns"], 1)
+        for b in (turn.get("action") or {}).get("content") or []
+        if isinstance(b, dict) and b.get("type") == "tool_use"
+    ]
+    if len(calls) != len(worker) or len({b["id"] for _, b in calls}) != len(calls):
+        raise ValueError("ambiguous worker alignment")
+    for (_, b), w in zip(calls, worker):
+        tools = w["action"].get("tool_calls", [])
+        if len(tools) != 1:
+            raise ValueError("ambiguous worker action")
+        fn = tools[0]["function"]
+        if b["name"].removeprefix("mcp__amb__") != fn["name"] or b["input"] != json.loads(
+            fn["arguments"]
+        ):
+            raise ValueError("worker action mismatch")
+    if not worker[-1].get("response", {}).get("finish") or step >= len(requests):
+        raise ValueError("no verified terminal after gap")
+    receipts = [
+        b
+        for msg in requests[step]["messages"]
+        if msg.get("role") == "user" and isinstance(msg["content"], list)
+        for b in msg["content"]
+        if b.get("type") == "tool_result" and b.get("tool_use_id") == call["id"]
+    ]
+    if len(receipts) != 1 or receipts[0].get("is_error") is not True:
+        raise ValueError("unverified next-request error")
+    text = "\n".join(texts(receipts[0]))
+    if not text.strip():
+        raise ValueError("empty error receipt")
+    return text
+
+
 def side(c, v, folder, legacy, *, recheck=False):
     pos = c["source_position"]
     rec = read(folder / (v["result"] if "round" in v else v["checkpoint"]))["record"]
@@ -262,7 +298,16 @@ def side(c, v, folder, legacy, *, recheck=False):
                 used += 1
                 add("action", i, json.dumps([name, b["input"]], ensure_ascii=False))
                 if recheck and "response" not in w:
-                    raise ValueError(f"missing worker response step {used}")
+                    error = missing_receipt(trace, requests, worker, i, b)
+                    add(
+                        "observation",
+                        i,
+                        "Tool error receipt (Worker response missing): " + error,
+                        origin="model_error_receipt",
+                        worker_step=used,
+                    )
+                    flags.append("worker_response_gap")
+                    continue
                 if w["response"]["finish"]:
                     terminal = True
                     break
@@ -345,6 +390,13 @@ def pair(c, a, b, src, root, first, *, recheck=False):
                 and any(e["step"] > 1 for e in events)
                 else []
             )
+            if "worker_response_gap" in flags:
+                gaps.extend(
+                    f"Turn {e['step']}: tool error visible, Worker response missing. "
+                    "Execution and state change unknown. Abstain if the decision relies on them."
+                    for e in events
+                    if e.get("origin") == "model_error_receipt"
+                )
             case[s] = dict(reward=int(v["reward"] == 1), events=events, gaps=gaps)
         meta["task_mismatch"] = questions["A"] != questions["B"]
         case["task"] = questions["A"]
