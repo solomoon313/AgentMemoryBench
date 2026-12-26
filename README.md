@@ -4,6 +4,14 @@ AgentMemoryBench studies how agents retain and use facts about a user and experi
 
 This branch starts a new implementation. It reuses the Docker environments from the [previous code release](https://github.com/solomoon313/AgentMemoryBench/tree/9dfda8dede15bf16518524e4614ed89344795413). The new runner is under development.
 
+## Replay flip audit
+
+Run `python scripts/replay_flip_audit.py --root /path/to/replay/fixed --out /new/report/dir` on the machine hosting both Replay and its original online traces. Use a fresh directory. Add `--quick` to read only the completed reports. No model or controller is called. The default panel uses histories 2 and 6 and three seeds. Missing reports appear in skipped.csv.
+
+Each target contributes First to its earliest available snapshot, then successive snapshot pairs. Success requires reward exactly 1. Keep partial rewards in the flip list. The pooled flip rate divides FS plus SF by all adjacent pairs. Helpful, Harmful and Related denominators count prior failures, prior successes and flips respectively. Attribution still requires judging. Inspect the environment and interval CSVs before sampling.
+
+Candidate status means the saved trace and evidence structure passed preliminary checks. It does not guarantee causality or a valid verdict. Review gaps, Skill exposures and unexpected question changes separately. Budget-only WebShop changes remain flagged for price review. The pilot timing estimate uses three QA and five execution runs, with ideal parallel scaling for the requested job count. It excludes interventions and retries.
+
 ## Transfer and Oracle QA
 
 See [Transfer setup](TRANSFER.md) for data requirements, native checks and matched comparisons. The [E9.4 queue guide](E94.md) covers per-environment scheduling, resuming and QA-only controls. See [reproduction notes](reproduction/README.md) before comparing runs from different deployments.
