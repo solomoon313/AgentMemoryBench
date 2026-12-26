@@ -94,41 +94,65 @@ def controls(key, text, donors):
     # Keep the native action encoding, including the actual function and argument names.
     require(last.startswith("assistant: "), "Unexpected ALF action syntax")
     header = text.splitlines()[0]
-    for n in range(5, 9):
-        places = [f"drawer {i}" for i in range(1, n + 1)]
-        lines = [
-            header,
-            "user: You are in the middle of a room. Looking quickly around you, you see "
-            + ", ".join(places + ["a desk 1", "a garbagecan 1"])
-            + ".\n\nYour task is to: put a pencil in garbagecan.",
-        ]
+    for n in range(3, 7):
+        for extra in range(5):
+            drawers = [f"drawer {i}" for i in range(1, n + 1)]
+            room = drawers + [f"desk {i}" for i in range(1, extra + 1)] + ["garbagecan 1"]
+            lines = [
+                header,
+                "user: Here is your task. You are in the middle of a room. "
+                "Looking quickly around you, you see "
+                + ", ".join("a " + name for name in room)
+                + ".\n\nYour task is to: put a pencil in garbagecan.",
+            ]
 
-        def step(action, response=None):
-            lines.append(last.replace(match.group(1), action))
-            if response:
-                lines.append("tool: " + response)
+            def step(action, here, options, response=None):
+                menu = ["go to " + x for x in room if x != here] + ["inventory", "look", *options]
+                lines[-1] += " AVAILABLE ACTIONS: " + "\n".join(sorted(menu))
+                lines.append(last.replace(match.group(1), action))
+                if response:
+                    lines.append("tool: " + response)
 
-        for i, place in enumerate(places, 1):
-            step("go to " + place, f"You arrive at loc {i}. The {place} is closed.")
-            things = f"a book {i}, a pen {i}, a keychain {i}" if i != n else "a pencil 1"
+            here, options = None, []
+            for i, place in enumerate(drawers, 1):
+                step(
+                    "go to " + place,
+                    here,
+                    options,
+                    f"You arrive at loc {i}. The {place} is closed.",
+                )
+                objects = [f"book {i}", f"pen {i}"] if i < n else ["pencil 1"]
+                contents = ", ".join("a " + x for x in objects)
+                here = place
+                step(
+                    "open " + place,
+                    here,
+                    ["open " + place, "examine " + place],
+                    f"You open the {place}. The {place} is open. In it, you see {contents}.",
+                )
+                options = ["close " + place, "examine " + place] + [
+                    f"take {x} from {place}" for x in objects
+                ]
             step(
-                "open " + place,
-                f"You open the {place}. The {place} is open. In it, you see {things}.",
+                f"take pencil 1 from {here}",
+                here,
+                options,
+                f"You pick up the pencil 1 from the {here}.",
             )
-        step(f"take pencil 1 from drawer {n}", f"You pick up the pencil 1 from the drawer {n}.")
-        step(
-            "go to garbagecan 1",
-            f"You arrive at loc {n + 1}. On the garbagecan 1, you see nothing.",
-        )
-        step("put pencil 1 in/on garbagecan 1")
-        for width in range(1, len(places) + 1):
-            suffix = " AVAILABLE ACTIONS: " + "\n".join("go to " + x for x in places[:width])
-            yield (
-                "synthetic-episode",
-                "\n".join(
-                    line + suffix if line.startswith("tool: ") else line for line in lines
-                ),
+            step(
+                "go to garbagecan 1",
+                here,
+                [
+                    "close " + here,
+                    "examine " + here,
+                    "examine pencil 1",
+                    "put pencil 1 in/on " + here,
+                ],
+                f"You arrive at loc {n + 1}. On the garbagecan 1, you see nothing.",
             )
+            put = "put pencil 1 in/on garbagecan 1"
+            step(put, "garbagecan 1", [put, "examine pencil 1", "examine garbagecan 1"])
+            yield "synthetic-episode", "\n".join(lines)
 
 
 def edit(key, items, index, donors, count, budget):

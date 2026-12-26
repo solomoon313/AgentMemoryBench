@@ -12,6 +12,20 @@ from . import __main__ as pilot
 from .source import ALF, MARIA, PREFIX, SEP, digest_text, read
 
 
+def test_placebo_lists_every_next_action():
+    end = '\nassistant: take_action({"action": "go to shelf 3"})'
+    item = "[alfworld-std execution feedback=1]\n".ljust(4320 - len(end)) + end
+    samples = list(source.controls(ALF, item, []))
+    assert any(abs(len(text) / len(item) - 1) < 0.02 for _, text in samples)
+    for _, text in samples:
+        parts = text.split("\nassistant: take_action(")
+        for before, after in zip(parts, parts[1:]):
+            menu = before.split(" AVAILABLE ACTIONS: ")[1].splitlines()
+            action = json.loads(after.splitlines()[0][:-1])["action"]
+            assert action in menu
+        assert parts[-1].endswith('{"action": "put pencil 1 in/on garbagecan 1"})')
+
+
 def test_complete_visible_template():
     original = dict(
         capture="messages-v1",
