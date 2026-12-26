@@ -61,6 +61,13 @@ def captured(trace, memory):
                 if block.get("type") != "text" or block["text"] == request:
                     continue
                 if block["text"].startswith("<system-reminder>"):
+                    # Claude Code may localize its generated currentDate to YYYY/MM/DD.
+                    # Never rewrite a task, a memory item, or another reminder field.
+                    block["text"] = re.sub(
+                        r"(?m)(^# currentDate\nToday's date is )\d{4}/\d{2}/\d{2}(?=\.?$)",
+                        r"\1<date>",
+                        block["text"],
+                    )
                     block["text"] = re.sub(
                         r"(?m)^(Today's date is |The current date is )\d{4}-\d{2}-\d{2}(?=\.?$)",
                         r"\1<date>",

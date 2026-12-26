@@ -75,6 +75,35 @@ def test_complete_visible_template():
         obj[key] = obj[key].removesuffix("changed")
 
 
+def test_localized_current_date_is_scoped():
+    reminder = "<system-reminder>\n# currentDate\nToday's date is 2026/12/23.\n</system-reminder>"
+    memory = "Recorded on 2026/12/23"
+    request = "Which event happened on 2026/12/23?"
+    blocks = [
+        dict(type="text", text=reminder),
+        dict(type="text", text=PREFIX + memory + SEP + request),
+    ]
+    trace = dict(
+        capture="messages-v1",
+        qa_id="test",
+        turns=[{}],
+        initial=dict(messages=[dict(role="user", content=blocks)]),
+    )
+    expected = source.captured(trace, memory)
+    blocks[0]["text"] = reminder.replace("/23", "/27")
+    assert source.captured(trace, memory) == expected
+    assert "/27" in blocks[0]["text"]
+    blocks[1]["text"] = blocks[1]["text"].replace(request, request.replace("/23", "/27"))
+    assert source.captured(trace, memory) != expected
+    blocks[1]["text"] = PREFIX + memory + SEP + request
+    with pytest.raises(ValueError, match="injection"):
+        source.captured(trace, memory.replace("/23", "/27"))
+    blocks[0]["text"] = reminder.replace("# currentDate", "# historical")
+    before = source.captured(trace, memory)
+    blocks[0]["text"] = blocks[0]["text"].replace("/23", "/27")
+    assert source.captured(trace, memory) != before
+
+
 def save(path, row):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(row), encoding="utf8")
