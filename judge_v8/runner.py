@@ -65,7 +65,7 @@ class Session:
         return SimpleNamespace(finish=False)
 
 
-def run(item, args, *, judge_cls=Judge, variant="v8"):
+def run(item, args, *, judge_cls=Judge, variant="v8", receipt_hook=None):
     from agentmemorybench.agents.claude_code import run_claude, check_result
 
     judge = judge_cls(item)
@@ -108,4 +108,6 @@ def run(item, args, *, judge_cls=Judge, variant="v8"):
         if "error" in row:
             row["post_commit_error"] = row.pop("error")
         row["verdict"] = judge.verdict
+    if receipt_hook is not None:
+        receipt_hook(row, trace, session)
     return row
