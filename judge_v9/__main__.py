@@ -80,7 +80,7 @@ def main():
     )
     p.add_argument("--v8", type=Path, default=Path("/mnt/workspace/amb-judge-v8"))
     p.add_argument("--first", type=Path)
-    p.add_argument("--out", type=Path, default=Path("/mnt/workspace/amb-judge-v9-pilot"))
+    p.add_argument("--out", type=Path, default=Path("/mnt/workspace/amb-judge-v91-pilot"))
     p.add_argument("--timeout", type=int, default=600)
     p.add_argument("--limit", type=int, default=4)
     p.add_argument("--retry-errors", action="store_true")
@@ -114,6 +114,7 @@ def main():
     if args.mode == "smoke":
         results.mkdir(exist_ok=True)
     remaining = args.limit
+    failures = []
     for cid, info in read(index).items():
         dest = results / (cid + ".json")
         prior = read(dest) if dest.exists() else {}
@@ -131,19 +132,20 @@ def main():
                 from time import time_ns
 
                 save(results / f"{cid}.{time_ns()}.retry", prior)
-            prior = run(json.loads(data), args, judge_cls=Judge, variant="v9")
+            prior = run(json.loads(data), args, judge_cls=Judge, variant="v9.1")
             prior["digest"] = info["hash"]
             save(dest, prior)
             remaining -= 1
-            if "error" in prior:
-                raise SystemExit(f"{cid} failed: {prior['error']}")
+        if "error" in prior:
+            failures.append(cid)
+            print("ERROR", cid, prior["error"])
         verdict = prior.get("verdict", {})
         print(
             info["target"],
             cid,
             "V8",
             info["baseline"],
-            "V9",
+            "V9.1",
             verdict.get("label", "error" if prior else "pending"),
             "seconds",
             prior.get("seconds"),
@@ -153,6 +155,8 @@ def main():
                 json.dumps(
                     dict(
                         lock=prior["lock"],
+                        mapping=prior["mapping"],
+                        calls=[(c["tool"], c["seconds"]) for c in prior["calls"]],
                         verdict=verdict,
                         errors=[c["error"] for c in prior["calls"] if c.get("error")],
                     ),
@@ -160,6 +164,8 @@ def main():
                     indent=2,
                 )
             )
+    if failures and args.mode == "smoke":
+        raise SystemExit(f"Saved failures: {failures}")
 
 
 if __name__ == "__main__":

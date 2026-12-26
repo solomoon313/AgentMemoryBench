@@ -140,3 +140,52 @@ def test_wrong_terminal_and_task_only_quote(tmp_path):
     assert j.verdict["citations"][j.mapping["A"]][0].endswith("50")
     i, k = j.verdict["injection_span"]
     assert HISTORY[i:k] == END
+
+
+def test_gap_is_permanent_and_preview_is_not_full(tmp_path):
+    item = sample(tmp_path)
+    item["case"]["A"]["gaps"] = ["Only first-step exposure verified"]
+    j = Judge(item)
+    lock = j.call("lock_decision", dict(a="A2", b="B2", reason="diff"))
+    assert lock["permanent_gap"] and lock["allowed_labels"] == ["related", "insufficient"]
+    response = j.call("get_injected_memory", dict(side="both", mode="overview"))
+    assert response["rows"][0]["last_recorded_action"] == END and response["unread"] == 2
+    assert j.call("get_injected_memory", dict(side="both", mode="full"))["unread"] == 0
+    with pytest.raises(ValueError, match="Permanent"):
+        j.call("commit_attribution", dict(label="unrelated", reason="different", alternative="x"))
+    j.call("commit_attribution", dict(label="insufficient", reason="gap", alternative="different"))
+    assert j.verdict["label"] == "insufficient"
+
+
+def test_pilot_continues_after_timeout(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from judge_v9 import __main__ as v
+
+    monkeypatch.setitem(
+        sys.modules, "fcntl", SimpleNamespace(flock=lambda *a: None, LOCK_EX=1, LOCK_NB=2)
+    )
+    index = {}
+    for cid in v.IDS:
+        path = tmp_path / (cid + ".json")
+        v.save(path, dict(id=cid))
+        index[cid] = dict(
+            hash=hashlib.sha256(path.read_bytes()).hexdigest(), target="test", baseline="old"
+        )
+    v.save(tmp_path / "index.json", index)
+    seen = []
+
+    def run(item, args, **kw):
+        seen.append(item["id"])
+        if len(seen) == 1:
+            return dict(error="CLI timeout")
+        return dict(verdict=dict(label="insufficient"))
+
+    monkeypatch.setattr(v, "run", run)
+    monkeypatch.setattr(sys, "argv", ["pilot", "smoke", "--out", str(tmp_path)])
+    with pytest.raises(SystemExit, match="Saved failures"):
+        v.main()
+    assert seen == list(v.IDS)
+    sys.argv.append("--retry-errors")
+    v.main()
+    assert seen == [*v.IDS, v.IDS[0]]
