@@ -22,7 +22,13 @@ configs/local*.toml
 .vscode/
 
 # Machine-local datasets, model caches and run artifacts
-/data/
+/data/*
+!/data/transfer/
+/data/transfer/*
+!/data/transfer/*/
+/data/transfer/*/*
+!/data/transfer/*/native.py
+!/data/transfer/os/solve.py
 /assets/
 /images/
 /outputs/

@@ -30,7 +30,7 @@ from agentmemorybench.memories.runtime import StreamContext
 from agentmemorybench.snapshots import Snapshots, digest, snapshot_view
 
 
-def probe(ctx, mark, pos, dest, controller, grade, retries):
+def probe(ctx, mark, pos, dest, controller, grade, retries, *, target=None, oracle=None):
     spec = ctx.plan
     config = {k: spec[k] for k in ("model", "effort", "executable", "timeout")}
     stage = partial(
@@ -41,10 +41,18 @@ def probe(ctx, mark, pos, dest, controller, grade, retries):
         retries=retries,
         global_pause=None,
     )
-    current = Event(pos, spec["events"][pos], None, stage)
+    current = Event(pos, spec["events"][pos] if target is None else target, None, stage)
     candidates = []
-    with snapshot_view(ctx, mark) as view:
-        if METHODS[spec["memory"]].access == "skill":
+    with snapshot_view(ctx, mark) if oracle is None else nullcontext() as view:
+        if oracle is not None:
+
+            def recall(text):
+                current.record["injected_chars"] = len(oracle)
+                current.record["injected_tokens"] = len(
+                    ctx.encoder.encode(oracle, add_special_tokens=False).ids
+                )
+                return oracle
+        elif METHODS[spec["memory"]].access == "skill":
             config["skills_dir"] = view
             recall = None
         else:

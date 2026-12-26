@@ -4,3 +4,7 @@
 *.yaml text eol=lf
 *.toml text eol=lf
 *.md text eol=lf
+*.patch text eol=lf
+# Native verification uses SHA256 of deployed adapter bytes.
+data/transfer/db/native.py text eol=crlf
+data/transfer/webshop/native.py text eol=crlf
