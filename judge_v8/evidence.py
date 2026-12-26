@@ -17,7 +17,46 @@ def texts(msg):
     return [x["text"] for x in data if x["type"] == "text"]
 
 
-def side(c, v, folder, legacy):
+def rejected_attempts(trace, requests, worker):
+    """Find attempts with explicit error receipts absent from the Worker sequence."""
+    calls = []
+    errors = {}
+    for step, turn in enumerate(trace["turns"], 1):
+        content = (turn.get("action") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        for b in content:
+            if b["type"] != "tool_use" or b["name"] == "Skill":
+                continue
+            key = b["id"]
+            calls.append((key, b["name"].removeprefix("mcp__amb__"), b["input"]))
+            if step >= len(requests):
+                continue
+            receipts = [
+                r
+                for msg in requests[step]["messages"]
+                if isinstance(msg["content"], list)
+                for r in msg["content"]
+                if r.get("type") == "tool_result" and r.get("tool_use_id") == key
+            ]
+            if len(receipts) == 1 and receipts[0].get("is_error") is True:
+                errors[key] = "\n".join(texts(receipts[0]))
+    actual = [
+        (fn["name"], json.loads(fn["arguments"]))
+        for w in worker
+        for tool in w["action"].get("tool_calls", [])
+        for fn in [tool["function"]]
+    ]
+    if len(calls) <= len(actual) or not errors:
+        return {}
+    if len({k for k, _, _ in calls}) != len(calls):
+        raise ValueError("repeated tool ID")
+    if [(n, a) for k, n, a in calls if k not in errors] != actual:
+        raise ValueError("unresolved tool sequence")
+    return errors
+
+
+def side(c, v, folder, legacy, *, recheck=False):
     pos = c["source_position"]
     rec = read(folder / (v["result"] if "round" in v else v["checkpoint"]))["record"]
     qa = c["kind"] == "qa"
@@ -110,7 +149,29 @@ def side(c, v, folder, legacy):
                     add("observation", i, obs["content"])
             else:
                 add("answer", i, a["content"])
+        if recheck and trace.get("status") == "agent stopped early":
+            cli = trace.get("cli") or {}
+            text = cli.get("result", "")
+            if (
+                not text.strip()
+                or cli.get("exit_code") != 0
+                or cli.get("is_error")
+                or trace.get("error")
+                or not worker
+                or worker[-1]["response"]["finish"]
+                or rec["status"] != trace["status"]
+                or rec["actions"] != len(worker)
+            ):
+                raise ValueError("unverified legacy exit")
+            if worker[-1]["action"].get("tool_calls"):
+                add("answer", len(worker) + 1, text)
+                flags.append("legacy_cli_text")
+            elif events[-1]["text"].strip() == text.strip():
+                flags.append("legacy_text_match")
+            else:
+                raise ValueError("legacy text disagreement")
     else:
+        rejected = rejected_attempts(trace, requests, worker) if recheck and not qa else {}
         used = 0
         terminal = False
         for i, t in enumerate(trace["turns"], 1):
@@ -182,6 +243,16 @@ def side(c, v, folder, legacy):
                         skill=b["input"].get("skill"),
                     )
                     continue
+                if rejected and b["id"] in rejected:
+                    add(
+                        "action",
+                        i,
+                        json.dumps([name, b["input"]], ensure_ascii=False),
+                        attempted_only=True,
+                    )
+                    add("observation", i, "Tool error receipt: " + rejected[b["id"]])
+                    flags.append("error_receipt")
+                    continue
                 if used >= len(worker):
                     raise ValueError("unmatched tool call")
                 w = worker[used]
@@ -190,6 +261,8 @@ def side(c, v, folder, legacy):
                     raise ValueError("worker action mismatch")
                 used += 1
                 add("action", i, json.dumps([name, b["input"]], ensure_ascii=False))
+                if recheck and "response" not in w:
+                    raise ValueError(f"missing worker response step {used}")
                 if w["response"]["finish"]:
                     terminal = True
                     break
@@ -226,7 +299,10 @@ def side(c, v, folder, legacy):
         ):
             flags.append("text_exit")
             events[-1]["text_exit"] = True
-            if events[-1]["text"] != (trace.get("cli") or {}).get("result", "").strip():
+            answer = events[-1]["text"]
+            if recheck and legacy:
+                answer = answer.strip()
+            if answer != (trace.get("cli") or {}).get("result", "").strip():
                 raise ValueError("unmatched text exit")
             outcome = "Text exit. No further environment action occurred."
         else:
@@ -235,7 +311,7 @@ def side(c, v, folder, legacy):
     return question, events, flags
 
 
-def pair(c, a, b, src, root, first):
+def pair(c, a, b, src, root, first, *, recheck=False):
     slug = c["stream"]
     before = "First" if "round" not in a else f"M{a['round']}"
     meta = dict(
@@ -258,7 +334,7 @@ def pair(c, a, b, src, root, first):
             online = "round" not in v
             key = (root.name, slug, c["source_position"])
             legacy = first.get(key) if online and root.name in ("streamicl", "chunk-rag") else None
-            q, events, flags = side(c, v, (src if online else root) / slug, legacy)
+            q, events, flags = side(c, v, (src if online else root) / slug, legacy, recheck=recheck)
             questions[s] = q
             meta["flags"][s] = flags
             gaps = (
