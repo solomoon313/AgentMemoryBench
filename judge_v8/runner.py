@@ -65,20 +65,20 @@ class Session:
         return SimpleNamespace(finish=False)
 
 
-def run(item, args):
+def run(item, args, *, judge_cls=Judge, variant="v8"):
     from agentmemorybench.agents.claude_code import run_claude, check_result
 
-    judge = Judge(item)
+    judge = judge_cls(item)
     session = Session(judge)
     trace = {}
     row = dict(
         id=item["id"],
-        variant="v8",
+        variant=variant,
         meta=item["meta"],
         mapping=judge.mapping,
         calls=session.calls,
     )
-    print("START", "v8", item["id"], flush=True)
+    print("START", variant, item["id"], flush=True)
     try:
         cli = run_claude(
             session,
