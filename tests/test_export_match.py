@@ -21,6 +21,7 @@ def test_injected_boundaries():
 
 def test_group(tmp_path):
     job = dict(stream="balanced-5/seed-1/locomo-2", mark=100, target_id="db-dba-001", sources=[2])
+    sig = None
     for m in METHODS:
         d = (
             tmp_path
