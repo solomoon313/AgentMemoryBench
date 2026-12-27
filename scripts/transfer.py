@@ -178,8 +178,10 @@ def main():
     ap.add_argument("--environment", choices=["locomo", *TASKS])
     ap.add_argument("--verified", type=Path, help="Native checks directory for execution probes")
     ap.add_argument("--limit", type=int)
-    ap.add_argument("--calibrate-once", action="store_true",
+    calibration = ap.add_mutually_exclusive_group()
+    calibration.add_argument("--calibrate-once", action="store_true",
                     help="Development only: one No Memory trial per unique execution target")
+    calibration.add_argument("--match-none", type=Path, help="Frozen No Memory calibration plan for development comparisons")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--plan-only", action="store_true")
     mode.add_argument("--report-only", action="store_true")
@@ -200,9 +202,11 @@ def main():
     if not targets:
         ap.error("Empty selection")
     contexts, jobs, manifest = plan(args, targets)
-    if args.calibrate_once:
-        if args.memory != "none" or args.environment not in TASKS:
-            ap.error("--calibrate-once requires No Memory on an execution environment")
+    if args.calibrate_once or args.match_none:
+        if args.environment not in TASKS:
+            ap.error("Choose one calibration mode and an execution environment")
+        if args.calibrate_once != (args.memory == "none"):
+            ap.error("Use --calibrate-once for none, --match-none for memory methods")
         # plan() orders by stream. Resolve cross-stream ties without consulting rewards.
         unique = {}
         for job in jobs:
@@ -212,6 +216,14 @@ def main():
             ap.error("Missing M100 calibration targets")
         jobs = list(unique.values())
         manifest["calibration"] = "unique-target-m100-first-stream"
+        if args.match_none:
+            reference = json.loads(args.match_none.read_bytes())
+            if reference["method"] != "none" or reference["jobs"] != jobs or any(
+                reference[k] != manifest[k]
+                for k in ("calibration", "model", "judge", "data", "sources", "images", "adapters")
+            ):
+                ap.error("No Memory plan differs from the current protocol or jobs")
+            manifest["baseline_sha256"] = digest(args.match_none)
         args.output = args.output / "calibrate-once"
     out = args.output / args.memory / (args.environment or "all")
     out.mkdir(parents=True, exist_ok=True)
@@ -340,7 +352,7 @@ def main():
         "".join(json.dumps(r) + "\n" for r in compact), encoding="utf8"
     )
     done = len(compact) == len(jobs)
-    if args.calibrate_once:
+    if args.calibrate_once or args.match_none:
         n = len(compact)
         hits = sum(r["reward"] == 1 for r in compact)
         metrics = dict(targets=n, successes=hits, strict_sr=hits / n if n else None)

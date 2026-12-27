@@ -303,3 +303,34 @@ def test_calibrate_late_domains(tmp_path, monkeypatch, domain):
     transfer.main()
     full = json.loads((out / "none" / domain / "plan.json").read_bytes())
     assert len(full["jobs"]) == 6
+
+@pytest.mark.parametrize("method", ["streamicl", "awm", "xskill"])
+def test_match_no_memory(tmp_path, monkeypatch, method):
+    data, src, _ = suite(tmp_path)
+    out = tmp_path / "output"
+    argv = ["transfer", "--memory", "none", "--source", str(src), "--output", str(out),
+            "--data", str(data), "--model", "test", "--tokenizer", "unused",
+            "--environment", "os", "--plan-only", "--calibrate-once"]
+    monkeypatch.setattr(sys, "argv", argv)
+    transfer.main()
+    ref = out / "calibrate-once/none/os/plan.json"
+    before = digest(ref)
+    planner = transfer.plan
+
+    def fake_context(args, targets):
+        contexts, jobs, manifest = planner(SimpleNamespace(**{**vars(args), "memory": "none"}), targets)
+        manifest["method"] = method
+        return contexts, jobs, manifest
+
+    monkeypatch.setattr(transfer, "plan", fake_context)
+    argv[2] = method
+    argv[-1:] = ["--match-none", str(ref)]
+    transfer.main()
+    result = json.loads((out / "calibrate-once" / method / "os/plan.json").read_bytes())
+    assert digest(ref) == result["baseline_sha256"] == before
+    assert result["jobs"] == json.loads(ref.read_bytes())["jobs"]
+    changed = json.loads(ref.read_bytes())
+    changed["jobs"][0]["mark"] = 80
+    save(ref, changed)
+    with pytest.raises(SystemExit):
+        transfer.main()
